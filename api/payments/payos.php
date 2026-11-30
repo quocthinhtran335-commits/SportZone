@@ -1,0 +1,273 @@
+<?php
+declare(strict_types=1);
+// PayOS: ký, gọi API, tạo/khôi phục liên kết thanh toán và xử lý webhook.
+
+function payos_ready(): bool {
+    global $config;
+    foreach (['client_id', 'api_key', 'checksum_key'] as $key) {
+        if (trim($config['payos'][$key] ?? '') === '') return false;
+    }
+    $url = $config['payos']['return_url'] ?? '';
+    return (bool)filter_var($url, FILTER_VALIDATE_URL) && in_array(parse_url($url, PHP_URL_SCHEME), ['http','https'], true);
+}
+
+// payOS signs sorted key=value pairs, WITHOUT URL encoding (unlike VNPAY).
+function payos_signature(array $data): string {
+    global $config;
+    ksort($data, SORT_STRING); $parts = [];
+    foreach ($data as $key => $value) {
+        if (is_array($value) || is_object($value) || is_float($value)) throw new InvalidArgumentException('Unsupported signature value');
+        if ($value === null || $value === 'null' || $value === 'undefined') $value = '';
+        if (is_bool($value)) $value = $value ? 'true' : 'false';
+        $parts[] = $key . '=' . $value;
+    }
+    return hash_hmac('sha256', implode('&', $parts), $config['payos']['checksum_key']);
+}
+
+function payos_verify(array $data, $signature): bool {
+    global $config;
+    if (trim($config['payos']['checksum_key'] ?? '') === '' || !is_string($signature) || !preg_match('/^[0-9a-f]{64}$/Di', $signature)) return false;
+    try { return hash_equals(payos_signature($data), strtolower($signature)); }
+    catch (InvalidArgumentException $e) { return false; }
+}
+
+function payos_http(string $method, string $path, ?array $data = null): array {
+    global $config;
+    if (PHP_SAPI === 'cli' && is_callable($GLOBALS['payos_http_transport'] ?? null)) {
+        return ($GLOBALS['payos_http_transport'])($method, $path, $data);
+    }
+    if (!payos_ready()) fail('Chưa cấu hình đầy đủ PayOS.', 409);
+    $ch = curl_init('https://api-merchant.payos.vn' . $path);
+    curl_setopt_array($ch, [
+        CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => true, CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_TIMEOUT => 15, CURLOPT_FOLLOWLOCATION => false, CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+        CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'x-client-id: ' . $config['payos']['client_id'], 'x-api-key: ' . $config['payos']['api_key']],
+    ]);
+    if ($data !== null) curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+    $raw = curl_exec($ch); $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE); curl_close($ch);
+    if ($raw === false || $status < 200 || $status >= 300) fail('Chưa kết nối được PayOS. Đơn đã lưu; hãy thử lại trên chính đơn này.', 409);
+    $result = json_decode($raw, true, 32, JSON_THROW_ON_ERROR);
+    if (!is_array($result)) fail('Phản hồi PayOS không hợp lệ.', 409);
+    return $result;
+}
+
+function payos_mark_paid_in_tx(array $o, array $p, string $ref, string $date, string $notePrefix = 'PayOS xác nhận đã nhận tiền VietQR.'): string {
+    if (!preg_match('/^[A-Za-z0-9._\/-]{1,120}$/D', $ref)) fail('Invalid transaction reference', 422);
+    $transactionId = 'payos:' . $ref;
+    if ($p['payment_status'] === 'SUCCESS') {
+        if ($p['transaction_id'] !== $transactionId) fail('Additional transfer needs reconciliation', 409);
+        return 'duplicate';
+    }
+    if (one("SELECT payment_id FROM Payments WHERE (payment_method='BANK_TRANSFER' AND transaction_id=?) OR (order_id=? AND payment_status='SUCCESS')", [$transactionId, $o['order_id']])) {
+        fail('Transaction already recorded', 409);
+    }
+    $paid = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $date, new DateTimeZone('Asia/Ho_Chi_Minh'));
+    if (!$paid || $paid->format('Y-m-d H:i:s') !== $date) fail('Invalid transaction date', 422);
+    query("UPDATE Payments SET payment_status='SUCCESS',paid_at=?,transaction_id=?,failure_reason=NULL WHERE payment_id=?", [
+        $paid->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s'), $transactionId, $p['payment_id'],
+    ]);
+    $note = $notePrefix . ' Mã giao dịch: ' . $ref . '.';
+    if (in_array($o['order_status'], ['CANCELLED', 'RETURNED'], true)) {
+        $lateKey = 'payos-late-' . $p['payment_id'];
+        if (!one('SELECT 1 FROM Refunds WHERE request_key=?', [$lateKey])) {
+            query("INSERT INTO Refunds (payment_id,order_id,request_key,refund_method,amount,reason,status) VALUES (?,?,?,'BANK_TRANSFER',?,?,'PENDING')", [
+                $p['payment_id'], $o['order_id'], $lateKey, $p['amount'], 'Nhận chuyển khoản PayOS sau khi đơn đã hủy / trả hàng.',
+            ]);
+        }
+        $note .= ' Cần hoàn tiền cho khách.';
+    }
+    query('INSERT INTO Order_Tracking (order_id,status_update,note) VALUES (?,?,?)', [$o['order_id'], $o['order_status'], $note]);
+    return 'paid';
+}
+
+function payos_flag_reconciliation_in_tx(array $order, array $payment, array $qr, string $detail): void {
+    $reason = mb_substr('PayOS cần đối soát: ' . $detail, 0, 500, 'UTF-8');
+    query('UPDATE Payments SET failure_reason=? WHERE payment_id=?', [$reason, $payment['payment_id']]);
+    if (($payment['failure_reason'] ?? '') !== $reason) {
+        query('INSERT INTO Order_Tracking (order_id,status_update,note) VALUES (?,?,?)', [
+            $order['order_id'], $order['order_status'], $reason,
+        ]);
+    }
+}
+
+function payos_fetch_lookup(array $qr): array {
+    try {
+        $lookup = payos_http('GET', '/v2/payment-requests/' . (int)$qr['provider_order_code']);
+        return ['ok' => true, 'lookup' => $lookup];
+    } catch (Throwable $e) {
+        return ['ok' => false, 'error' => $e->getMessage()];
+    }
+}
+
+function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array $fetched): ?string {
+    if (!($fetched['ok'] ?? false)) {
+        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Không tra cứu được liên kết PayOS (' . (string)($fetched['error'] ?? '') . ')');
+        return 'Liên kết PayOS đã tồn tại nhưng chưa tra cứu được để xác minh. Đơn đã được đưa vào danh sách cần đối soát; không tạo giao dịch thanh toán mới.';
+    }
+    $lookup = $fetched['lookup'] ?? null;
+
+    $unverifiedMsg = 'Liên kết PayOS đã tồn tại nhưng thiếu bằng chứng xác minh giao dịch. Đơn đã được đưa vào danh sách cần đối soát; không tạo giao dịch thanh toán mới.';
+    $d = $lookup['data'] ?? null;
+    if (($lookup['code'] ?? '') !== '00' || !is_array($d)) {
+        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Phản hồi tra cứu PayOS không hợp lệ.');
+        return $unverifiedMsg;
+    }
+
+    $linkId = $d['id'] ?? ($d['paymentLinkId'] ?? null);
+    if (!is_string($linkId) || !preg_match('/^[a-zA-Z0-9-]{16,100}$/D', $linkId)) {
+        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Thiếu mã liên kết PayOS hợp lệ khi tra cứu.');
+        return $unverifiedMsg;
+    }
+    if (one('SELECT payment_id FROM QR_Payments WHERE payment_link_id=? AND payment_id<>?', [$linkId, $payment['payment_id']])) {
+        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Mã liên kết PayOS đã gắn với một thanh toán khác.');
+        return $unverifiedMsg;
+    }
+
+    $expectedAmount = (int)$payment['amount'];
+    if (qr_amount($d['orderCode'] ?? null) !== (int)$qr['provider_order_code']
+        || qr_amount($d['amount'] ?? null) !== $expectedAmount
+        || qr_amount($d['amount'] ?? null) !== qr_amount($order['final_amount'])
+        || (array_key_exists('currency', $d) && $d['currency'] !== null && $d['currency'] !== '' && $d['currency'] !== 'VND')) {
+        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Thông tin đơn hoặc số tiền trên liên kết PayOS không khớp.');
+        return $unverifiedMsg;
+    }
+
+    $status = strtoupper((string)($d['status'] ?? ''));
+
+    // Case 1 — Verified PAID via transactions[]
+    if ($status === 'PAID' && is_array($d['transactions'] ?? null) && count($d['transactions']) > 0) {
+        if (isset($d['amountPaid']) && qr_amount($d['amountPaid']) !== $expectedAmount) {
+            payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Số tiền đã thanh toán trên PayOS không khớp đơn hàng.');
+            return $unverifiedMsg;
+        }
+        $verifiedTx = null;
+        $hasDuplicateTx = false;
+        foreach ($d['transactions'] as $tx) {
+            if (!is_array($tx)) continue;
+            if (($tx['accountNumber'] ?? '') !== $qr['account_no']) continue;
+            if (qr_amount($tx['amount'] ?? null) !== $expectedAmount) continue;
+            $ref = $tx['reference'] ?? null;
+            if (!is_string($ref) || !preg_match('/^[A-Za-z0-9._\/-]{1,120}$/D', $ref)) continue;
+            $txDate = $tx['transactionDateTime'] ?? null;
+            if (!is_string($txDate)) continue;
+            $parsedDate = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $txDate, new DateTimeZone('Asia/Ho_Chi_Minh'));
+            if (!$parsedDate || $parsedDate->format('Y-m-d H:i:s') !== $txDate) continue;
+            $desc = $tx['description'] ?? null;
+            if (!is_string($desc) || stripos($desc, $qr['description']) === false) continue;
+            if (one("SELECT payment_id FROM Payments WHERE payment_method='BANK_TRANSFER' AND transaction_id=? AND payment_id<>?", ['payos:' . $ref, $payment['payment_id']])) {
+                $hasDuplicateTx = true;
+                continue;
+            }
+            $verifiedTx = $tx;
+            break;
+        }
+        if ($verifiedTx !== null) {
+            $qrPayload = (is_string($d['qrCode'] ?? null) && strlen($d['qrCode']) >= 20 && strlen($d['qrCode']) <= 4000) ? $d['qrCode'] : $qr['qr_payload'];
+            query('UPDATE QR_Payments SET payment_link_id=?,qr_payload=?,checkout_url=? WHERE payment_id=?', [
+                $linkId, $qrPayload, 'https://pay.payos.vn/web/' . $linkId, $payment['payment_id'],
+            ]);
+            payos_mark_paid_in_tx($order, $payment, $verifiedTx['reference'], $verifiedTx['transactionDateTime'], 'Khôi phục giao dịch PayOS theo mã đối soát và xác nhận đã nhận tiền VietQR.');
+            return null;
+        }
+        if ($hasDuplicateTx) {
+            payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Mã giao dịch ngân hàng trên PayOS đã được ghi nhận cho đơn khác.');
+            return $unverifiedMsg;
+        }
+    }
+
+    // Case 2 — Verified PENDING link with full recipient & QR evidence
+    if ($status === 'PENDING'
+        && ($d['bin'] ?? '') === $qr['bank_id']
+        && ($d['accountNumber'] ?? '') === $qr['account_no']
+        && is_string($d['qrCode'] ?? null) && strlen($d['qrCode']) >= 20 && strlen($d['qrCode']) <= 4000
+        && is_string($d['description'] ?? null) && strlen($d['description']) <= 100 && stripos($d['description'], $qr['description']) !== false) {
+        if (isset($lookup['signature']) && is_string($lookup['signature']) && $lookup['signature'] !== '') {
+            $scalarData = array_filter($d, fn($v) => !is_array($v) && !is_object($v));
+            if (!payos_verify($scalarData, $lookup['signature'])) {
+                payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Chữ ký phản hồi tra cứu liên kết PayOS không hợp lệ.');
+                return $unverifiedMsg;
+            }
+        }
+        query('UPDATE QR_Payments SET payment_link_id=?,description=?,qr_payload=?,checkout_url=? WHERE payment_id=?', [
+            $linkId, $d['description'], $d['qrCode'], 'https://pay.payos.vn/web/' . $linkId, $payment['payment_id'],
+        ]);
+        query('UPDATE Payments SET failure_reason=NULL WHERE payment_id=?', [$payment['payment_id']]);
+        query('INSERT INTO Order_Tracking (order_id,status_update,note) VALUES (?,?,?)', [
+            $order['order_id'], $order['order_status'], 'Khôi phục liên kết PayOS theo mã đơn đối soát.',
+        ]);
+        return null;
+    }
+
+    // Case 3 — Missing / mismatched / unverified evidence (or CANCELLED/EXPIRED)
+    payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Trạng thái PayOS (' . ($status !== '' ? $status : 'UNKNOWN') . ') thiếu bằng chứng xác minh tài khoản nhận hoặc mã QR.');
+    return $unverifiedMsg;
+}
+
+function payos_recover_link(array $order, array $payment, array $qr): ?string {
+    return payos_apply_lookup_in_tx($order, $payment, $qr, payos_fetch_lookup($qr));
+}
+
+function payos_prepare_remote(array $order, array $payment, array $qr): array {
+    global $config;
+    $return = $config['payos']['return_url'];
+    $return .= (strpos($return, '?') === false ? '?' : '&') . 'order=' . rawurlencode($order['order_code']);
+    $request = ['amount' => (int)$payment['amount'], 'cancelUrl' => $return, 'description' => $qr['description'],
+        'orderCode' => (int)$qr['provider_order_code'], 'returnUrl' => $return];
+    $request['signature'] = payos_signature($request);
+    $request['expiredAt'] = strtotime($qr['expires_at'] . ' UTC');
+    $result = payos_http('POST', '/v2/payment-requests', $request);
+    if (($result['code'] ?? '') === '231') {
+        return ['outcome' => 'lookup', 'fetched' => payos_fetch_lookup($qr)];
+    }
+    $d = $result['data'] ?? null;
+    if (($result['code'] ?? '') !== '00' || !is_array($d) || !payos_verify($d, $result['signature'] ?? null)) fail('PayOS chưa tạo được QR hợp lệ. Kiểm tra cấu hình kênh thanh toán rồi thử lại.', 409);
+    if (qr_amount($d['orderCode'] ?? null) !== (int)$qr['provider_order_code'] || qr_amount($d['amount'] ?? null) !== (int)$payment['amount']
+        || ($d['currency'] ?? '') !== 'VND' || ($d['bin'] ?? '') !== $qr['bank_id'] || ($d['accountNumber'] ?? '') !== $qr['account_no']
+        || !is_string($d['qrCode'] ?? null) || strlen($d['qrCode']) < 20 || strlen($d['qrCode']) > 4000
+        || !preg_match('/^[a-zA-Z0-9-]{16,100}$/D', $d['paymentLinkId'] ?? '')
+        || !is_string($d['description'] ?? null) || strlen($d['description']) > 100) fail('Thông tin nhận tiền PayOS không khớp cấu hình cửa hàng.', 409);
+    return ['outcome' => 'created', 'data' => $d];
+}
+
+function payos_apply_created_in_tx(array $payment, array $d): void {
+    // Bank/account are configured by the owner; signed provider payload is the QR source.
+    query('UPDATE QR_Payments SET payment_link_id=?,description=?,qr_payload=?,checkout_url=? WHERE payment_id=?', [
+        $d['paymentLinkId'], $d['description'], $d['qrCode'], 'https://pay.payos.vn/web/' . $d['paymentLinkId'], $payment['payment_id'],
+    ]);
+    query('UPDATE Payments SET failure_reason=NULL WHERE payment_id=?', [$payment['payment_id']]);
+}
+
+function payos_create_link(array $order, array $payment, array $qr): ?string {
+    $remote = payos_prepare_remote($order, $payment, $qr);
+    if ($remote['outcome'] === 'lookup') {
+        return payos_apply_lookup_in_tx($order, $payment, $qr, $remote['fetched']);
+    }
+    payos_apply_created_in_tx($payment, $remote['data']);
+    return null;
+}
+
+function payos_webhook(array $payload): string {
+    $d = $payload['data'] ?? null;
+    if (!is_array($d) || !payos_verify($d, $payload['signature'] ?? null)) fail('Invalid signature', 401);
+    if (($d['code'] ?? '') !== '00') return 'ignored';
+    $code = qr_amount($d['orderCode'] ?? null);
+    $amount = qr_amount($d['amount'] ?? null);
+    if ($code === null || $amount === null || ($d['currency'] ?? '') !== 'VND') fail('Invalid payment data', 422);
+    $first = one("SELECT q.payment_id,p.order_id FROM QR_Payments q JOIN Payments p ON p.payment_id=q.payment_id WHERE q.provider_order_code=? AND q.provider='PAYOS'", [$code]);
+    // Acknowledge signed registration probes / unrelated payments; never create an order.
+    if (!$first) return 'ignored';
+    return transaction(function () use ($d, $amount, $first) {
+        $o = one('SELECT * FROM Orders WHERE order_id=? FOR UPDATE', [$first['order_id']]);
+        $p = one('SELECT * FROM Payments WHERE payment_id=? FOR UPDATE', [$first['payment_id']]);
+        $q = one('SELECT * FROM QR_Payments WHERE payment_id=?', [$p['payment_id']]);
+        if (!$q['payment_link_id']) fail('Payment link not ready; retry webhook', 409);
+        if (!is_string($d['paymentLinkId'] ?? null) || !hash_equals($q['payment_link_id'], $d['paymentLinkId'])
+            || ($d['accountNumber'] ?? '') !== $q['account_no']) fail('Payment identity mismatch', 422);
+        if ($amount !== qr_amount($p['amount']) || $amount !== qr_amount($o['final_amount'])) fail('Payment amount mismatch', 422);
+        $ref = $d['reference'] ?? null;
+        if (!is_string($ref)) fail('Invalid transaction reference', 422);
+        $date = $d['transactionDateTime'] ?? null;
+        if (!is_string($date)) fail('Invalid transaction date', 422);
+        return payos_mark_paid_in_tx($o, $p, $ref, $date);
+    });
+}

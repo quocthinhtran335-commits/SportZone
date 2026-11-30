@@ -1,0 +1,172 @@
+<?php
+declare(strict_types=1);
+$config = require __DIR__ . '/config.php';
+if (PHP_SAPI !== 'cli') {
+    $cfgErrors = config_validate($config, true);
+    if ($cfgErrors !== []) {
+        error_log('SportZone production config error: ' . implode(' | ', $cfgErrors));
+        http_response_code(503);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        echo json_encode([
+            'ok' => false,
+            'error' => 'Cấu hình production không hợp lệ hoặc yêu cầu HTTPS.',
+            'code' => 'CONFIG_INVALID',
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+}
+function apply_security_headers(bool $isApi = true): void {
+    global $config;
+    if (headers_sent()) {
+        return;
+    }
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: DENY');
+    header('Referrer-Policy: strict-origin-when-cross-origin');
+    header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
+    if ($isApi) {
+        header('Cache-Control: no-store');
+    }
+    if (($config['app_env'] ?? 'local') === 'production' && config_is_https_request()) {
+        header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+    }
+}
+function start_app_session(): void {
+    global $config;
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        $_SESSION['csrf'] = $_SESSION['csrf'] ?? bin2hex(random_bytes(32));
+        return;
+    }
+    $scriptName = (string)($_SERVER['SCRIPT_NAME'] ?? '/api/index.php');
+    $path = rtrim(str_replace('\\', '/', dirname(dirname($scriptName))), '/') . '/';
+    session_name('SPORTZONESESSID');
+    ini_set('session.use_strict_mode', '1');
+    session_set_cookie_params([
+        'httponly' => true,
+        'secure' => (($config['app_env'] ?? 'local') === 'production' || config_is_https_request()),
+        'samesite' => 'Lax',
+        'path' => $path,
+    ]);
+    session_start();
+    $_SESSION['csrf'] = $_SESSION['csrf'] ?? bin2hex(random_bytes(32));
+}
+function db(): PDO {
+    global $config;
+    static $pdo;
+    if (!$pdo) {
+        $pdo = new PDO("mysql:host={$config['db_host']};port={$config['db_port']};dbname={$config['db_name']};charset=utf8mb4", $config['db_user'], $config['db_password'], [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC, PDO::ATTR_EMULATE_PREPARES=>false]);
+        $pdo->exec("SET time_zone = '+00:00'");
+    }
+    return $pdo;
+}
+function query(string $sql, array $params=[]): PDOStatement { $s=db()->prepare($sql); $s->execute($params); return $s; }
+function one(string $sql, array $params=[]): ?array { $v=query($sql,$params)->fetch(); return $v===false?null:$v; }
+class ApiError extends RuntimeException {
+    public string $apiCode;
+    public function __construct(string $message,int $status=422,string $code='') { parent::__construct($message,$status); $this->apiCode=$code; }
+}
+function fail(string $message, int $status=422, string $code=''): void { throw new ApiError($message,$status,$code); }
+function transaction(callable $fn) {
+    if (db()->inTransaction()) {
+        return $fn();
+    }
+    for ($try = 1; ; $try++) {
+        db()->beginTransaction();
+        try {
+            $v = $fn();
+            db()->commit();
+            return $v;
+        } catch (PDOException $e) {
+            if (db()->inTransaction()) db()->rollBack();
+            $no = (int)($e->errorInfo[1] ?? 0);
+            if (($no === 1213 || $no === 1205) && $try < 3) {
+                usleep(120000 * $try);
+                continue;
+            }
+            throw $e;
+        } catch (Throwable $e) {
+            if (db()->inTransaction()) db()->rollBack();
+            throw $e;
+        }
+    }
+}
+function strval_input(array $data,string $key,int $max=255,int $min=1): string {
+    if (!isset($data[$key]) || !is_string($data[$key])) fail('Thiếu thông tin: '.$key);
+    $s=trim($data[$key]); $len=mb_strlen($s,'UTF-8');
+    if($len<$min||$len>$max) fail('Độ dài không hợp lệ: '.$key);
+    return $s;
+}
+function int_input(array $data,string $key,int $min,int $max): int {
+    $v=$data[$key]??null;
+    if(filter_var($v,FILTER_VALIDATE_INT)===false || (int)$v<$min || (int)$v>$max) fail('Giá trị không hợp lệ: '.$key);
+    return (int)$v;
+}
+function account(bool $required=true): ?array {
+    $had=isset($_SESSION['uid']);
+    $u=$had?one('SELECT user_id,email,full_name,phone,role,status,password_hash,email_verified_at FROM Users WHERE user_id=?',[$_SESSION['uid']]):null;
+    $ok=$u && $u['status']==='ACTIVE' && hash_equals($_SESSION['auth_stamp']??'', hash('sha256',$u['password_hash'])) && session_check((int)$u['user_id']);
+    if(!$ok) { unset($_SESSION['uid'],$_SESSION['auth_stamp'],$_SESSION['sid'],$_SESSION['sid_seen']); $u=null; }
+    if(!$u && $required) {
+        if($had) fail('Tài khoản đã đăng nhập ở thiết bị khác hoặc phiên đã hết hạn. Vui lòng đăng nhập lại.',401,'SESSION_REPLACED');
+        fail('Vui lòng đăng nhập.',401);
+    }
+    return $u;
+}
+function client_ip(): string { return substr((string)($_SERVER['REMOTE_ADDR']??'local'),0,45); }
+// Một tài khoản chỉ có đúng một phiên: khoá chính user_id bảo đảm điều này ở tầng dữ liệu.
+function session_issue(array $u): void {
+    $token=bin2hex(random_bytes(32));
+    query('INSERT INTO User_Sessions (user_id,token_hash,ip,user_agent,created_at,last_seen_at) VALUES (?,?,?,?,UTC_TIMESTAMP(),UTC_TIMESTAMP())
+           ON DUPLICATE KEY UPDATE token_hash=VALUES(token_hash),ip=VALUES(ip),user_agent=VALUES(user_agent),created_at=UTC_TIMESTAMP(),last_seen_at=UTC_TIMESTAMP()',
+        [(int)$u['user_id'],hash('sha256',$token),client_ip(),substr((string)($_SERVER['HTTP_USER_AGENT']??''),0,255)]);
+    $_SESSION['sid']=$token; $_SESSION['sid_seen']=time();
+}
+function session_check(int $userId): bool {
+    $token=$_SESSION['sid']??null;
+    if(!is_string($token)||strlen($token)!==64) return false;
+    $row=one('SELECT token_hash FROM User_Sessions WHERE user_id=?',[$userId]);
+    if(!$row||!hash_equals($row['token_hash'],hash('sha256',$token))) return false;
+    if(time()-(int)($_SESSION['sid_seen']??0)>=60) {
+        $_SESSION['sid_seen']=time();
+        query('UPDATE User_Sessions SET last_seen_at=UTC_TIMESTAMP() WHERE user_id=?',[$userId]);
+    }
+    return true;
+}
+function session_revoke(int $userId, ?string $token = null): void {
+    if ($token !== null) {
+        if (strlen($token) === 64) {
+            query('DELETE FROM User_Sessions WHERE user_id=? AND token_hash=?', [$userId, hash('sha256', $token)]);
+        }
+        return;
+    }
+    query('DELETE FROM User_Sessions WHERE user_id=?', [$userId]);
+}
+function revoke_password_reset_tokens(int $userId, ?int $excludeTokenId = null): void {
+    if ($excludeTokenId !== null) {
+        query("UPDATE Auth_Tokens SET revoked_at=UTC_TIMESTAMP() WHERE user_id=? AND purpose='RESET_PASSWORD' AND used_at IS NULL AND revoked_at IS NULL AND token_id<>?", [$userId, $excludeTokenId]);
+        return;
+    }
+    query("UPDATE Auth_Tokens SET revoked_at=UTC_TIMESTAMP() WHERE user_id=? AND purpose='RESET_PASSWORD' AND used_at IS NULL AND revoked_at IS NULL", [$userId]);
+}
+function user_revoke_auth_state(int $userId, ?int $excludeResetTokenId = null): void {
+    session_revoke($userId);
+    revoke_password_reset_tokens($userId, $excludeResetTokenId);
+}
+function admin(): array { $u=account(); if($u['role']!=='ADMIN') fail('Chỉ quản trị viên được thực hiện thao tác này.',403); return $u; }
+function lock_user(int $id): void { query('SELECT user_id FROM Users WHERE user_id=? FOR UPDATE',[$id]); }
+function throttle(string $purpose,string $identity,int $limit,int $windowMinutes=15): void {
+    $mins = max(1, $windowMinutes);
+    if (random_int(1, 100) === 1) {
+        query('DELETE FROM Api_Rate_Limits WHERE window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 HOUR) LIMIT 500');
+    }
+    $key=hash('sha256',$purpose.'|'.$identity);
+    query("INSERT INTO Api_Rate_Limits (bucket_key,attempts,window_start) VALUES (?,1,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE attempts=IF(window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL {$mins} MINUTE),1,attempts+1), window_start=IF(window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL {$mins} MINUTE),UTC_TIMESTAMP(),window_start)",[$key]);
+    if((int)one('SELECT attempts FROM Api_Rate_Limits WHERE bucket_key=?',[$key])['attempts']>$limit) {
+        $wait = ($mins >= 60 && $mins % 60 === 0) ? (($mins / 60) . ' giờ') : ($mins . ' phút');
+        fail('Bạn thao tác quá nhiều lần. Vui lòng thử lại sau ' . $wait . '.', 429);
+    }
+}
+function throttle_clear(string $purpose, string $identity): void {
+    query('DELETE FROM Api_Rate_Limits WHERE bucket_key=?', [hash('sha256', $purpose . '|' . $identity)]);
+}

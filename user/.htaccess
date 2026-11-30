@@ -1,0 +1,11 @@
+DirectoryIndex index.html index.php
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    # Giữ tương thích URL .php cũ (bookmark, email xác thực, PayOS return).
+    # Không rewrite các file PHP thật đang tồn tại như vnpay-return.php.
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteCond %{REQUEST_FILENAME} ^(.*)\.php$ [NC]
+    RewriteCond %1.html -f
+    RewriteRule ^([a-z0-9-]+)\.php$ $1.html [L,NC,QSA]
+</IfModule>

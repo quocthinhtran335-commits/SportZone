@@ -1,0 +1,354 @@
+<?php
+// Isolated MySQL database; tests PayOS 231 recovery/reconciliation and auth token/session revocation.
+declare(strict_types=1);
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+
+require __DIR__ . '/../api/core/bootstrap.php';
+require __DIR__ . '/../api/payments/qr-payment.php';
+require __DIR__ . '/../api/auth.php';
+require __DIR__ . '/../api/admin/lib.php';
+require __DIR__ . '/../api/admin/orders-read.php';
+require __DIR__ . '/../api/admin/orders-actions.php';
+require __DIR__ . '/../api/admin/stats.php';
+require __DIR__ . '/../api/admin/users.php';
+
+$testDb = 'sportzone_payos_auth_' . bin2hex(random_bytes(6));
+$server = new PDO(
+    "mysql:host={$config['db_host']};port={$config['db_port']};charset=utf8mb4",
+    $config['db_user'],
+    $config['db_password'],
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
+);
+$server->exec("CREATE DATABASE `$testDb` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+$config['db_name'] = $testDb;
+$config['vietqr'] = [
+    'enabled' => true,
+    'provider' => 'payos',
+    'bank_id' => '970422',
+    'bank_name' => 'MB Bank',
+    'account_no' => '0847706939',
+    'account_name' => 'TRAN QUOC THINH',
+];
+$config['payos'] = [
+    'client_id' => 'test-only',
+    'api_key' => 'test-only',
+    'checksum_key' => 'test-key',
+    'return_url' => 'http://localhost/SportZone/return',
+];
+$config['mail'] = ['driver' => 'log', 'from' => 'no-reply@sportzone.local', 'from_name' => 'SportZone'];
+$config['app_url'] = 'http://localhost/SportZone';
+
+$schema = file_get_contents(__DIR__ . '/../database/01_install_new.sql');
+$schema = preg_replace('/^CREATE DATABASE[^\n]*\n/m', '', $schema);
+$schema = preg_replace('/^USE [^\n]*\n/m', '', $schema);
+db()->exec($schema);
+
+$_SESSION = [];
+$_GET = [];
+
+$mailDir = dirname(__DIR__) . '/storage/mail';
+$beforeMails = is_dir($mailDir) ? (glob($mailDir . '/*.eml') ?: []) : [];
+
+function check(bool $condition, string $name): void {
+    if (!$condition) throw new RuntimeException('FAIL: ' . $name);
+    echo 'PASS: ' . $name . PHP_EOL;
+}
+
+function rejected(callable $fn, int $status, string $apiCode, string $name): void {
+    try {
+        $fn();
+    } catch (ApiError $e) {
+        check($e->getCode() === $status && $e->apiCode === $apiCode, $name);
+        return;
+    }
+    throw new RuntimeException('FAIL: accepted ' . $name);
+}
+
+function create_payos_order(int $orderId, string $code, int $userId, int $amount): array {
+    query(
+        "INSERT INTO Orders (order_id,order_code,checkout_key,user_id,total_amount,order_status,recipient_name,recipient_phone,shipping_address)
+         VALUES (?,?,?,?,?,'PENDING','Khách Test','0900000001','123 Đường Test')",
+        [$orderId, $code, 'chk-' . $code, $userId, $amount]
+    );
+    query(
+        "INSERT INTO Payments (payment_id,order_id,request_key,payment_method,amount,payment_status)
+         VALUES (?,?,?,'BANK_TRANSFER',?,'PENDING')",
+        [$orderId, $orderId, 'payos-' . $orderId, $amount]
+    );
+    qr_snapshot($orderId, $code);
+    return one('SELECT * FROM QR_Payments WHERE payment_id=?', [$orderId]);
+}
+
+function make_webhook(int $paymentId, int $amount, string $ref, string $dateTime = '2026-11-26 10:15:00'): array {
+    $q = one('SELECT * FROM QR_Payments WHERE payment_id=?', [$paymentId]);
+    $d = [
+        'orderCode' => (int)$q['provider_order_code'],
+        'amount' => $amount,
+        'code' => '00',
+        'currency' => 'VND',
+        'accountNumber' => $q['account_no'],
+        'paymentLinkId' => $q['payment_link_id'],
+        'reference' => $ref,
+        'transactionDateTime' => $dateTime,
+        'description' => $q['description'],
+    ];
+    return ['code' => '00', 'success' => true, 'data' => $d, 'signature' => payos_signature($d)];
+}
+
+try {
+    query("INSERT INTO Users (user_id,email,password_hash,full_name,role,status,email_verified_at) VALUES
+        (101,'admin-test@example.com',?,'Admin Test','ADMIN','ACTIVE',UTC_TIMESTAMP()),
+        (102,'cust-test@example.com',?,'Customer Test','CUSTOMER','ACTIVE',UTC_TIMESTAMP())",
+        [password_hash('AdminPass123!', PASSWORD_DEFAULT), password_hash('CustPass123!', PASSWORD_DEFAULT)]
+    );
+    $admin = ['user_id' => 101, 'role' => 'ADMIN'];
+    $customer = ['user_id' => 102, 'role' => 'CUSTOMER'];
+
+    // ── Part A1: PayOS 231 + GET returns verified PENDING link ───────────────
+    $qr1 = create_payos_order(1001, 'SZ-REC-PEND', 102, 125000);
+    $linkId1 = 'payoslinkpending0000000000000001';
+    $validQrPayload = '00020101021238570010A00000072701270006970422011308477069390208QRIBFTTA530370454061250005802VN62130809SZRECPEND6304ABCD';
+
+    $GLOBALS['payos_http_transport'] = function (string $method, string $path, ?array $data) use ($qr1, $linkId1, $validQrPayload): array {
+        if (db()->inTransaction()) {
+            throw new RuntimeException('PayOS HTTP call must run outside DB transaction');
+        }
+        if ($method === 'POST' && $path === '/v2/payment-requests') {
+            return ['code' => '231', 'desc' => 'Payment link already exists'];
+        }
+        if ($method === 'GET' && $path === '/v2/payment-requests/' . (int)$qr1['provider_order_code']) {
+            $respData = [
+                'id' => $linkId1,
+                'orderCode' => (int)$qr1['provider_order_code'],
+                'amount' => 125000,
+                'currency' => 'VND',
+                'status' => 'PENDING',
+                'bin' => '970422',
+                'accountNumber' => '0847706939',
+                'description' => $qr1['description'],
+                'qrCode' => $validQrPayload,
+            ];
+            return ['code' => '00', 'data' => $respData, 'signature' => payos_signature($respData)];
+        }
+        throw new RuntimeException("Unexpected payos_http call: $method $path");
+    };
+
+    $res1 = qr_payment(['id' => 'SZ-REC-PEND'], $customer, true);
+    $qr1After = one('SELECT * FROM QR_Payments WHERE payment_id=1001');
+    check($qr1After['payment_link_id'] === $linkId1, '231 + verified PENDING recovers payment_link_id');
+    check($qr1After['qr_payload'] === $validQrPayload, '231 + verified PENDING recovers qr_payload');
+    check($qr1After['checkout_url'] === 'https://pay.payos.vn/web/' . $linkId1, '231 + verified PENDING recovers checkout_url');
+    check($res1['qrPayload'] === $validQrPayload && $res1['checkoutUrl'] === 'https://pay.payos.vn/web/' . $linkId1 && $res1['status'] === 'PENDING', 'qr_payment returns recovered PENDING QR');
+
+    $wh1 = make_webhook(1001, 125000, 'FT26330001', '2026-11-26 09:30:00');
+    check(payos_webhook($wh1) === 'paid', 'first webhook after PENDING recovery marks paid');
+    check(payos_webhook($wh1) === 'duplicate', 'second identical webhook returns duplicate');
+    $paidTrackCount1 = (int)one("SELECT COUNT(*) n FROM Order_Tracking WHERE order_id=1001 AND note LIKE 'PayOS xác nhận%'")['n'];
+    check($paidTrackCount1 === 1, 'duplicate webhook creates only 1 payment tracking note');
+
+    // ── Part A2: PayOS 231 + GET returns verified PAID with transactions[] ───
+    $qr2 = create_payos_order(1002, 'SZ-REC-PAID', 102, 250000);
+    $linkId2 = 'payoslinkpaid0000000000000000002';
+
+    $GLOBALS['payos_http_transport'] = function (string $method, string $path, ?array $data) use ($qr2, $linkId2, $validQrPayload): array {
+        if ($method === 'POST' && $path === '/v2/payment-requests') {
+            return ['code' => '231', 'desc' => 'Payment link already exists'];
+        }
+        if ($method === 'GET' && $path === '/v2/payment-requests/' . (int)$qr2['provider_order_code']) {
+            return [
+                'code' => '00',
+                'data' => [
+                    'id' => $linkId2,
+                    'orderCode' => (int)$qr2['provider_order_code'],
+                    'amount' => 250000,
+                    'amountPaid' => 250000,
+                    'currency' => 'VND',
+                    'status' => 'PAID',
+                    'qrCode' => $validQrPayload,
+                    'transactions' => [[
+                        'accountNumber' => '0847706939',
+                        'amount' => 250000,
+                        'reference' => 'FT26330002',
+                        'transactionDateTime' => '2026-11-26 10:15:00',
+                        'description' => 'Thanh toan ' . $qr2['description'],
+                    ]],
+                ],
+            ];
+        }
+        throw new RuntimeException("Unexpected payos_http call: $method $path");
+    };
+
+    $res2 = qr_payment(['id' => 'SZ-REC-PAID'], $customer, true);
+    $qr2After = one('SELECT * FROM QR_Payments WHERE payment_id=1002');
+    $pay2After = one('SELECT * FROM Payments WHERE payment_id=1002');
+    check($qr2After['payment_link_id'] === $linkId2, '231 + verified PAID recovers payment_link_id');
+    check($pay2After['payment_status'] === 'SUCCESS' && $pay2After['transaction_id'] === 'payos:FT26330002', '231 + verified PAID marks payment SUCCESS immediately');
+    check($pay2After['paid_at'] === '2026-11-26 03:15:00', '231 + verified PAID converts paid_at to UTC');
+    check($res2['status'] === 'SUCCESS' && $res2['qrPayload'] === null, 'qr_payment hides QR after immediate PAID recovery');
+
+    $wh2 = make_webhook(1002, 250000, 'FT26330002', '2026-11-26 10:15:00');
+    check(payos_webhook($wh2) === 'duplicate', 'first webhook after PAID recovery returns duplicate');
+    check(payos_webhook($wh2) === 'duplicate', 'second webhook after PAID recovery returns duplicate');
+    check((int)one('SELECT COUNT(*) n FROM Order_Tracking WHERE order_id=1002')['n'] === 1, 'no duplicate tracking records after PAID recovery + webhooks');
+
+    // ── Part A3: PayOS 231 + GET missing verifiable evidence -> reconciliation ─
+    $qr3 = create_payos_order(1003, 'SZ-REC-FAIL', 102, 300000);
+    $linkId3 = 'payoslinkbad00000000000000000003';
+
+    $GLOBALS['payos_http_transport'] = function (string $method, string $path, ?array $data) use ($qr3, $linkId3): array {
+        if ($method === 'POST' && $path === '/v2/payment-requests') {
+            return ['code' => '231', 'desc' => 'Payment link already exists'];
+        }
+        if ($method === 'GET' && $path === '/v2/payment-requests/' . (int)$qr3['provider_order_code']) {
+            // Missing qrCode/bin and wrong accountNumber
+            return [
+                'code' => '00',
+                'data' => [
+                    'id' => $linkId3,
+                    'orderCode' => (int)$qr3['provider_order_code'],
+                    'amount' => 300000,
+                    'currency' => 'VND',
+                    'status' => 'PENDING',
+                    'accountNumber' => '9999999999',
+                    'description' => $qr3['description'],
+                ],
+            ];
+        }
+        throw new RuntimeException("Unexpected payos_http call: $method $path");
+    };
+
+    rejected(
+        fn() => qr_payment(['id' => 'SZ-REC-FAIL'], $customer, true),
+        409,
+        'PAYOS_NEEDS_RECONCILIATION',
+        '231 + unverified GET throws 409 PAYOS_NEEDS_RECONCILIATION'
+    );
+    $qr3After = one('SELECT * FROM QR_Payments WHERE payment_id=1003');
+    $pay3After = one('SELECT * FROM Payments WHERE payment_id=1003');
+    check($qr3After['payment_link_id'] === null, 'unverified GET leaves payment_link_id NULL');
+    check(is_string($pay3After['failure_reason']) && strpos($pay3After['failure_reason'], 'PayOS cần đối soát:') === 0, 'Payments.failure_reason is committed after 409');
+
+    $recon = a_reconcile();
+    check($recon['counts']['payos_reconcile'] === 1, 'a_reconcile counts payos_reconcile === 1');
+    check(count($recon['checks']['payos_reconcile']) === 1 && $recon['checks']['payos_reconcile'][0]['order_code'] === 'SZ-REC-FAIL', 'a_reconcile lists SZ-REC-FAIL in checks[payos_reconcile]');
+    check(attention_counts()['mismatch'] >= 1, 'attention_counts includes payos_reconcile in mismatch');
+
+    // Part A4: Expired flagged PayOS order can be reconciled by admin via a_payos_reconcile()
+    query("UPDATE QR_Payments SET expires_at='2020-01-01 00:00:00' WHERE payment_id=1003");
+    $detailFlagged = order_detail('SZ-REC-FAIL', 'ADMIN');
+    check(($detailFlagged['payments'][0]['can_payos_reconcile'] ?? false) === true && ($detailFlagged['payments'][0]['can_reject'] ?? false) === true, 'flagged PayOS payment exposes can_payos_reconcile and can_reject to ADMIN');
+    $GLOBALS['payos_http_transport'] = function (string $method, string $path, ?array $data) use ($qr3, $linkId3, $validQrPayload): array {
+        if (db()->inTransaction()) {
+            throw new RuntimeException('Admin PayOS reconcile HTTP call must run outside DB transaction');
+        }
+        if ($method === 'GET' && $path === '/v2/payment-requests/' . (int)$qr3['provider_order_code']) {
+            return [
+                'code' => '00',
+                'data' => [
+                    'id' => $linkId3,
+                    'orderCode' => (int)$qr3['provider_order_code'],
+                    'amount' => 300000,
+                    'amountPaid' => 300000,
+                    'currency' => 'VND',
+                    'status' => 'PAID',
+                    'qrCode' => $validQrPayload,
+                    'transactions' => [[
+                        'accountNumber' => '0847706939',
+                        'amount' => 300000,
+                        'reference' => 'FT26330003',
+                        'transactionDateTime' => '2026-11-26 11:00:00',
+                        'description' => 'Thanh toan ' . $qr3['description'],
+                    ]],
+                ],
+            ];
+        }
+        throw new RuntimeException("Unexpected payos_http call: $method $path");
+    };
+    $reconciled3 = a_payos_reconcile(['paymentId' => 1003], $admin);
+    check($reconciled3['payments'][0]['payment_status'] === 'SUCCESS' && $reconciled3['payments'][0]['transaction_id'] === 'payos:FT26330003', 'a_payos_reconcile resolves expired flagged PayOS payment to SUCCESS');
+    check(one("SELECT audit_id FROM Admin_Audit_Logs WHERE action='payos_reconcile' AND target_id='1003'") !== null, 'a_payos_reconcile records Admin_Audit_Logs entry');
+    check(a_reconcile()['counts']['payos_reconcile'] === 0, 'resolved PayOS order disappears from payos_reconcile');
+
+    // Part A5: Cancelling a flagged PayOS order removes it from payos_reconcile and mismatch count
+    $qr4 = create_payos_order(1004, 'SZ-REC-CANCEL', 102, 180000);
+    $GLOBALS['payos_http_transport'] = function (string $method, string $path, ?array $data) use ($qr4): array {
+        if ($method === 'POST') return ['code' => '231', 'desc' => 'Payment link already exists'];
+        return ['code' => '00', 'data' => ['id' => 'payoslinkbad00000000000000000004', 'orderCode' => (int)$qr4['provider_order_code'], 'amount' => 180000, 'currency' => 'VND', 'status' => 'CANCELLED']];
+    };
+    rejected(fn() => qr_payment(['id' => 'SZ-REC-CANCEL'], $customer, true), 409, 'PAYOS_NEEDS_RECONCILIATION', 'flagged order SZ-REC-CANCEL enters reconciliation');
+    check(a_reconcile()['counts']['payos_reconcile'] === 1, 'SZ-REC-CANCEL appears in payos_reconcile before cancel');
+    a_order_cancel(['code' => 'SZ-REC-CANCEL', 'reason' => 'Khách đổi ý hủy đơn'], $admin);
+    check(a_reconcile()['counts']['payos_reconcile'] === 0 && attention_counts()['mismatch'] === 0, 'cancelled flagged PayOS order drops from payos_reconcile and mismatch');
+
+    unset($GLOBALS['payos_http_transport']);
+
+    // ── Part B: Password reset token & session revocation ─────────────────────
+    // 1) Admin reset password revokes prior reset token & active session
+    $_SESSION = [];
+    session_issue(['user_id' => 102]);
+    $resetTokBeforeAdmin = auth_issue_reset_token(102);
+    check(session_check(102) === true, 'customer session active before admin reset');
+
+    a_user_reset_password(['id' => 102], $admin);
+    check(session_check(102) === false && (int)one('SELECT COUNT(*) n FROM User_Sessions WHERE user_id=102')['n'] === 0, 'a_user_reset_password revokes active session');
+    rejected(
+        fn() => auth_reset_password($resetTokBeforeAdmin, 'NewPassAfterAdmin1!'),
+        409,
+        'TOKEN_REVOKED',
+        'reset link issued before a_user_reset_password is rejected with TOKEN_REVOKED (409)'
+    );
+    $auditRow = one("SELECT details FROM Admin_Audit_Logs WHERE action='user_reset_password' AND target_id='102' ORDER BY audit_id DESC LIMIT 1");
+    $auditDetails = json_decode((string)($auditRow['details'] ?? ''), true);
+    check(($auditDetails['reset_tokens_revoked'] ?? false) === true, 'a_user_reset_password logs reset_tokens_revoked => true');
+
+    // 2) Web auth_reset_password revokes active session and other unused reset tokens
+    $_SESSION = [];
+    session_issue(['user_id' => 102]);
+    $webResetTok = auth_issue_reset_token(102);
+    $extraUnusedTok = bin2hex(random_bytes(32));
+    query(
+        "INSERT INTO Auth_Tokens (user_id,purpose,token_hash,expires_at) VALUES (102,'RESET_PASSWORD',?,DATE_ADD(UTC_TIMESTAMP(), INTERVAL 60 MINUTE))",
+        [hash('sha256', $extraUnusedTok)]
+    );
+    $webResetRes = auth_reset_password($webResetTok, 'WebResetPass123!');
+    check($webResetRes['email'] === 'cust-test@example.com', 'auth_reset_password updates password');
+    check(session_check(102) === false && (int)one('SELECT COUNT(*) n FROM User_Sessions WHERE user_id=102')['n'] === 0, 'auth_reset_password revokes active session');
+    rejected(
+        fn() => auth_reset_password($extraUnusedTok, 'AnotherPass123!'),
+        409,
+        'TOKEN_REVOKED',
+        'auth_reset_password revokes other unused reset tokens'
+    );
+
+    // 3) a_user_update banning user revokes both session and unused reset tokens
+    $_SESSION = [];
+    session_issue(['user_id' => 102]);
+    $banTok = auth_issue_reset_token(102);
+    a_user_update(['id' => 102, 'status' => 'BANNED'], $admin);
+    check((int)one('SELECT COUNT(*) n FROM User_Sessions WHERE user_id=102')['n'] === 0, 'banning user revokes active session');
+    $banTokRow = one('SELECT revoked_at FROM Auth_Tokens WHERE token_hash=?', [hash('sha256', $banTok)]);
+    check($banTokRow !== null && $banTokRow['revoked_at'] !== null, 'banning user revokes unused reset tokens');
+    a_user_update(['id' => 102, 'status' => 'ACTIVE'], $admin);
+
+    // 4) user_revoke_auth_state (used by tools/account.php) revokes both session and unused reset tokens
+    $_SESSION = [];
+    session_issue(['user_id' => 102]);
+    $cliTok = auth_issue_reset_token(102);
+    user_revoke_auth_state(102);
+    check(session_check(102) === false && (int)one('SELECT COUNT(*) n FROM User_Sessions WHERE user_id=102')['n'] === 0, 'user_revoke_auth_state revokes active session');
+    rejected(
+        fn() => auth_reset_password($cliTok, 'CliResetPass123!'),
+        409,
+        'TOKEN_REVOKED',
+        'user_revoke_auth_state revokes unused reset tokens'
+    );
+
+    echo "All PayOS recovery & auth revocation tests passed.\n";
+} finally {
+    unset($GLOBALS['payos_http_transport']);
+    foreach (array_diff(glob($mailDir . '/*.eml') ?: [], $beforeMails) as $file) @unlink($file);
+    if (!preg_match('/^sportzone_payos_auth_[a-f0-9]{12}$/D', $testDb)) {
+        throw new RuntimeException('Unsafe test database name');
+    }
+    $server->exec("DROP DATABASE `$testDb`");
+}

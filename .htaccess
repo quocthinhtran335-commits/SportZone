@@ -1,0 +1,22 @@
+Options -Indexes
+DirectoryIndex index.php index.html
+
+<FilesMatch "^(config(?:\.local)?|bootstrap|shop|auth|mailer|vnpay|qr-payment|payos|vietqr)\.php$">
+    Require all denied
+</FilesMatch>
+
+<FilesMatch "^\.(env|git|ht).*">
+    Require all denied
+</FilesMatch>
+
+<FilesMatch "^(composer\.(json|lock)|README\.md|.*\.md|.*\.sql|.*\.log|.*\.bak|config.*\.example\.php)$">
+    Require all denied
+</FilesMatch>
+
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
+</IfModule>

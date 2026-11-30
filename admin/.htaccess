@@ -1,0 +1,9 @@
+DirectoryIndex index.php index.html
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteCond %{REQUEST_FILENAME} ^(.*)\.php$ [NC]
+    RewriteCond %1.html -f
+    RewriteRule ^([a-z0-9-]+)\.php$ $1.html [L,NC,QSA]
+</IfModule>

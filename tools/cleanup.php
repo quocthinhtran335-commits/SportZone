@@ -1,0 +1,276 @@
+<?php
+declare(strict_types=1);
+
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
+require_once __DIR__ . '/../api/core/bootstrap.php';
+
+function cleanup_rate_limits(bool $apply = false): int {
+    $where = 'window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR)';
+    if (!$apply) {
+        return (int)one("SELECT COUNT(*) AS n FROM Api_Rate_Limits WHERE $where")['n'];
+    }
+    return query("DELETE FROM Api_Rate_Limits WHERE $where")->rowCount();
+}
+
+function cleanup_auth_tokens(bool $apply = false): int {
+    $where = 'expires_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)';
+    if (!$apply) {
+        return (int)one("SELECT COUNT(*) AS n FROM Auth_Tokens WHERE $where")['n'];
+    }
+    return query("DELETE FROM Auth_Tokens WHERE $where")->rowCount();
+}
+
+function cleanup_chats(bool $apply = false, array $retention = []): int {
+    $guestDays = max(0, (int)($retention['guest_days'] ?? $retention['guestDays'] ?? $retention['guest'] ?? 30));
+    $closedDays = max(0, (int)($retention['closed_days'] ?? $retention['closedDays'] ?? $retention['closed'] ?? 30));
+    $userDays = max(0, (int)($retention['user_days'] ?? $retention['userDays'] ?? $retention['user'] ?? 90));
+
+    $where = "(user_id IS NULL AND COALESCE(updated_at, created_at) < DATE_SUB(UTC_TIMESTAMP(), INTERVAL {$guestDays} DAY))"
+        . " OR (status = 'CLOSED' AND COALESCE(updated_at, created_at) < DATE_SUB(UTC_TIMESTAMP(), INTERVAL {$closedDays} DAY))"
+        . " OR (user_id IS NOT NULL AND status = 'OPEN' AND COALESCE(updated_at, created_at) < DATE_SUB(UTC_TIMESTAMP(), INTERVAL {$userDays} DAY))";
+
+    if (!$apply) {
+        return (int)one("SELECT COUNT(*) AS n FROM Chat_Sessions WHERE $where")['n'];
+    }
+
+    $total = 0;
+    do {
+        $deleted = query("DELETE FROM Chat_Sessions WHERE $where ORDER BY session_id ASC LIMIT 500")->rowCount();
+        $total += $deleted;
+    } while ($deleted === 500);
+
+    return $total;
+}
+
+function cleanup_normalize_image_name(string $url): ?string {
+    $trimmed = trim($url);
+    if ($trimmed === '') {
+        return null;
+    }
+    $isRemote = (bool)preg_match('#^https?://#i', $trimmed);
+    $path = parse_url($trimmed, PHP_URL_PATH);
+    if (!is_string($path) || $path === '') {
+        return null;
+    }
+    $path = str_replace('\\', '/', $path);
+    if ($isRemote && stripos($path, '/images/') === false) {
+        return null;
+    }
+    $path = ltrim($path, './');
+    if (preg_match('#(?:^|/)images/([^/]+)$#i', $path, $m)) {
+        $name = $m[1];
+    } elseif (strpos($path, '/') === false) {
+        $name = $path;
+    } else {
+        $name = basename($path);
+    }
+    if ($name === '' || $name === '.' || $name === '..') {
+        return null;
+    }
+    return PHP_OS_FAMILY === 'Windows' ? strtolower($name) : $name;
+}
+
+function cleanup_orphan_images(bool $apply = false, int $minAgeHours = 24, bool $allImages = false, ?string $imagesDir = null): array {
+    $dir = $imagesDir ?? (__DIR__ . '/../images');
+    $realDir = realpath($dir);
+    if ($realDir === false || !is_dir($realDir)) {
+        return ['scanned' => 0, 'orphans' => [], 'deleted' => 0];
+    }
+
+    $referenced = [];
+    $rows = query('SELECT image_url AS url FROM Product_Images UNION ALL SELECT logo_url AS url FROM Brands WHERE logo_url IS NOT NULL')->fetchAll();
+    foreach ($rows as $row) {
+        $name = cleanup_normalize_image_name((string)($row['url'] ?? ''));
+        if ($name !== null) {
+            $referenced[$name] = true;
+        }
+    }
+
+    $minAgeHours = max(0, $minAgeHours);
+    $cutoff = time() - ($minAgeHours * 3600);
+    $prefix = rtrim($realDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+
+    $entries = scandir($realDir);
+    if ($entries === false) {
+        return ['scanned' => 0, 'orphans' => [], 'deleted' => 0];
+    }
+
+    $scanned = 0;
+    $orphans = [];
+    $deleted = 0;
+
+    foreach ($entries as $entry) {
+        if ($entry === '.' || $entry === '..' || $entry === '.htaccess') {
+            continue;
+        }
+        $fullPath = $realDir . DIRECTORY_SEPARATOR . $entry;
+        if (is_dir($fullPath) || is_link($fullPath)) {
+            continue;
+        }
+        $realFile = realpath($fullPath);
+        if ($realFile === false || !is_file($realFile) || strpos($realFile, $prefix) !== 0) {
+            continue;
+        }
+
+        $scanned++;
+
+        if (!$allImages && strpos($entry, 'admin-') !== 0) {
+            continue;
+        }
+        if ($minAgeHours > 0) {
+            $mtime = @filemtime($realFile);
+            if ($mtime === false || $mtime > $cutoff) {
+                continue;
+            }
+        }
+
+        $lookupKey = PHP_OS_FAMILY === 'Windows' ? strtolower($entry) : $entry;
+        if (isset($referenced[$lookupKey])) {
+            continue;
+        }
+
+        $orphans[] = $entry;
+        if ($apply && @unlink($realFile)) {
+            $deleted++;
+        }
+    }
+
+    return [
+        'scanned' => $scanned,
+        'orphans' => $orphans,
+        'deleted' => $deleted,
+    ];
+}
+
+function cleanup_mail_logs(bool $apply = false, int $maxDays = 7, ?string $mailDir = null): int {
+    $dir = $mailDir ?? (__DIR__ . '/../storage/mail');
+    $realDir = realpath($dir);
+    if ($realDir === false || !is_dir($realDir)) {
+        return 0;
+    }
+
+    $maxDays = max(0, $maxDays);
+    $cutoff = time() - ($maxDays * 86400);
+    $prefix = rtrim($realDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+    $count = 0;
+
+    foreach (glob($realDir . DIRECTORY_SEPARATOR . '*.eml') ?: [] as $file) {
+        $realFile = realpath($file);
+        if ($realFile === false || !is_file($realFile) || strpos($realFile, $prefix) !== 0) {
+            continue;
+        }
+        if ($maxDays > 0) {
+            $mtime = @filemtime($realFile);
+            if ($mtime === false || $mtime > $cutoff) {
+                continue;
+            }
+        }
+        if ($apply) {
+            if (@unlink($realFile)) {
+                $count++;
+            }
+        } else {
+            $count++;
+        }
+    }
+
+    return $count;
+}
+
+if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
+    $args = array_slice($argv ?? [], 1);
+    $apply = false;
+    $dryRun = false;
+    $all = false;
+    $allImages = false;
+    $imageAgeHours = 24;
+    $targets = [
+        'rate_limits' => false,
+        'tokens' => false,
+        'chats' => false,
+        'images' => false,
+        'mail_logs' => false,
+    ];
+
+    foreach ($args as $arg) {
+        if ($arg === '--apply') {
+            $apply = true;
+        } elseif ($arg === '--dry-run') {
+            $dryRun = true;
+        } elseif ($arg === '--all') {
+            $all = true;
+        } elseif ($arg === '--rate-limits') {
+            $targets['rate_limits'] = true;
+        } elseif ($arg === '--tokens') {
+            $targets['tokens'] = true;
+        } elseif ($arg === '--chats') {
+            $targets['chats'] = true;
+        } elseif ($arg === '--images') {
+            $targets['images'] = true;
+        } elseif ($arg === '--mail-logs') {
+            $targets['mail_logs'] = true;
+        } elseif ($arg === '--all-images') {
+            $allImages = true;
+        } elseif (strpos($arg, '--image-age-hours=') === 0) {
+            $val = substr($arg, strlen('--image-age-hours='));
+            if (filter_var($val, FILTER_VALIDATE_INT) === false || (int)$val < 0) {
+                fwrite(STDERR, "Invalid --image-age-hours value: $val\n");
+                exit(1);
+            }
+            $imageAgeHours = (int)$val;
+        } elseif ($arg === '--help' || $arg === '-h') {
+            echo "Usage: php tools/cleanup.php [--dry-run|--apply] [--all] [--rate-limits] [--tokens] [--chats] [--images] [--mail-logs] [--image-age-hours=24] [--all-images]\n";
+            exit(0);
+        } else {
+            fwrite(STDERR, "Unknown option: $arg\n");
+            exit(1);
+        }
+    }
+
+    if ($dryRun) {
+        $apply = false;
+    }
+
+    if ($all || !in_array(true, $targets, true)) {
+        foreach ($targets as $k => $_) {
+            $targets[$k] = true;
+        }
+    }
+
+    $mode = $apply ? 'APPLY' : 'DRY-RUN';
+    echo "SportZone cleanup [$mode]\n";
+
+    try {
+        if ($targets['rate_limits']) {
+            $n = cleanup_rate_limits($apply);
+            echo ($apply ? "Deleted" : "Would delete") . " Api_Rate_Limits: $n\n";
+        }
+        if ($targets['tokens']) {
+            $n = cleanup_auth_tokens($apply);
+            echo ($apply ? "Deleted" : "Would delete") . " Auth_Tokens: $n\n";
+        }
+        if ($targets['chats']) {
+            $retention = is_array($config['chat_retention'] ?? null) ? $config['chat_retention'] : [];
+            $n = cleanup_chats($apply, $retention);
+            echo ($apply ? "Deleted" : "Would delete") . " Chat_Sessions: $n\n";
+        }
+        if ($targets['images']) {
+            $res = cleanup_orphan_images($apply, $imageAgeHours, $allImages);
+            echo "Images scanned: {$res['scanned']}, orphans: " . count($res['orphans'])
+                . ($apply ? ", deleted: {$res['deleted']}" : ' (dry-run)') . "\n";
+        }
+        if ($targets['mail_logs']) {
+            $n = cleanup_mail_logs($apply, 7);
+            echo ($apply ? "Deleted" : "Would delete") . " mail logs (*.eml): $n\n";
+        }
+    } catch (Throwable $e) {
+        fwrite(STDERR, "Cleanup failed: " . $e->getMessage() . "\n");
+        exit(1);
+    }
+
+    exit(0);
+}

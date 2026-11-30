@@ -1,0 +1,8 @@
+Options -Indexes
+<FilesMatch "^(config(?:\.local(?:\.example)?|\.example)?|bootstrap|shop|auth|mailer|vnpay|qr-payment|payos|vietqr)\.php$">
+    Require all denied
+</FilesMatch>
+
+<FilesMatch "^\.env(?:\..*)?$">
+    Require all denied
+</FilesMatch>

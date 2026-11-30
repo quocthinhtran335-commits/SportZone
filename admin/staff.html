@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#10231a">
+  <title>Nhân viên | SportZone</title>
+  <link rel="icon" href="../assets/icons/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/admin/admin.css">
+  <script>window.SZ_API_PATH = '../api/staff.php';</script>
+  <script type="module" src="../assets/staff/main.js"></script>
+</head>
+<body>
+  <noscript><p style="padding:24px">Vui lòng bật JavaScript để dùng trang nhân viên SportZone.</p></noscript>
+  <a class="skip" href="#main">Bỏ qua điều hướng</a>
+  <div id="gate" class="gate" hidden></div>
+  <div class="shell" id="shell" hidden>
+    <aside class="rail" id="rail" aria-label="Menu nhân viên">
+      <a class="rail-brand" href="#/orders"><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 2-10 13h6.5l-2 7 10-13h-6.5Z"/></svg></b><span>SPORT<span>ZONE</span><small>Nhân viên cửa hàng</small></span></a>
+      <nav class="nav" id="nav" aria-label="Chức năng nhân viên"></nav>
+      <div class="rail-user" id="who"></div>
+    </aside>
+    <div class="scrim" id="scrim"></div>
+    <div class="content">
+      <header class="topbar">
+        <button class="menu-btn" id="menu" type="button" aria-label="Mở menu" aria-expanded="false" aria-controls="rail"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+        <h1 id="page-title"></h1><span class="tag" id="page-tag"></span>
+        <div class="top-user" id="top-user"></div>
+      </header>
+      <main id="main" tabindex="-1"></main>
+    </div>
+  </div>
+  <dialog id="dlg"></dialog>
+  <dialog id="drawer" class="drawer" aria-labelledby="drawer-title"></dialog>
+  <dialog id="confirm"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

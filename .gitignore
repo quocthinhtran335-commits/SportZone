@@ -1,0 +1,9 @@
+/api/core/config.local.php
+.env
+.env.*
+/storage/mail/
+storage/mail/*.eml
+/storage/backups/
+storage/backups/*.sql*
+__pycache__/
+*.pyc

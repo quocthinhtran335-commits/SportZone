@@ -1,0 +1,40 @@
+.login-panel{max-width:440px;text-align:left;background:#f6f1e3}
+.login-panel .rail-brand{justify-content:flex-start;padding:0 0 6px;color:var(--pitch)}
+.login-panel h1{font-size:22px;margin:10px 0 6px}
+.login-panel .sub{color:var(--muted);margin-bottom:18px}
+.login-panel form{display:grid;gap:14px}
+.login-panel .field{display:grid;gap:6px;font-weight:600;font-size:13.5px}
+.login-panel .field input{width:100%;min-height:44px;padding:0 12px;border:1px solid var(--line-2);border-radius:10px;background:#fffdf5;font-weight:400;transition:border-color .2s, box-shadow .2s}
+.login-panel .field input:focus{outline:3px solid var(--lime);outline-offset:1px;border-color:var(--moss);box-shadow:0 0 0 3px rgba(211,244,91,.15)}
+.pw-wrap{position:relative}
+.pw-wrap input{padding-right:46px!important}
+.pw-eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:34px;height:34px;border:0;background:transparent;border-radius:8px;font-size:16px;line-height:1}
+.pw-eye:hover{background:var(--wash)}
+.caps{color:var(--warn);font-size:13px;font-weight:600}
+.login-err{background:var(--bad-bg);color:var(--bad);border:1px solid #eec6ba;border-radius:10px;padding:10px 12px;font-size:13.5px}
+.login-note{background:var(--info-bg);color:var(--info);border-radius:10px;padding:10px 12px;font-size:13.5px}
+.login-panel .btn[type="submit"]{min-height:46px;transition:transform .15s, box-shadow .2s, background .2s}
+.login-panel .btn[type="submit"]:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 6px 14px rgba(0,0,0,.20)}
+.login-panel .btn[type="submit"]:active:not(:disabled){transform:translateY(0);box-shadow:none}
+.login-help{margin-top:18px;font-size:13px;color:var(--muted)}
+.login-help summary{cursor:pointer;font-weight:600;color:var(--ink)}
+.login-help p{margin-top:6px}
+
+/*Hiệu ứng trang đăng nhập*/
+body{background:var(--pitch)}
+.gate{position:relative;overflow:hidden;background:
+  radial-gradient(900px 480px at 12% -8%, rgba(211,244,91,.07), transparent 60%),
+  radial-gradient(820px 520px at 88% 108%, rgba(88,116,20,.16), transparent 60%),
+  linear-gradient(150deg, #0b1d13 0%, var(--pitch) 45%, var(--pitch-3) 100%)}
+.gate::before,.gate::after{content:'';position:absolute;border-radius:50%;filter:blur(70px);pointer-events:none}
+.gate::before{width:340px;height:340px;left:-90px;top:-90px;background:rgba(211,244,91,.10);animation:drift 22s ease-in-out infinite alternate}
+.gate::after{width:300px;height:300px;right:-80px;bottom:-80px;background:rgba(61,122,42,.20);animation:drift 26s ease-in-out infinite alternate-reverse}
+@keyframes drift{from{transform:translate(0,0) scale(1)}to{transform:translate(20px,12px) scale(1.04)}}
+.login-panel{position:relative;z-index:1;box-shadow:0 22px 46px rgba(0,0,0,.36),0 3px 10px rgba(0,0,0,.22);animation:rise .55s cubic-bezier(.21,.9,.3,1) both}
+@keyframes rise{from{opacity:0;transform:translateY(18px) scale(.985)}to{opacity:1;transform:none}}
+.login-panel.shake{animation:shake .45s ease}
+@keyframes shake{0%,100%{transform:translateX(0)}18%{transform:translateX(-9px)}38%{transform:translateX(8px)}58%{transform:translateX(-5px)}78%{transform:translateX(4px)}}
+@media (prefers-reduced-motion: reduce){
+  .login-panel,.login-panel.shake,.login-panel .rail-brand b,.gate::before,.gate::after{animation:none}
+  .login-panel .btn[type="submit"]:hover:not(:disabled){transform:none}
+}

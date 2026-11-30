@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#10231a">
+  <title>Đăng nhập nội bộ | SportZone</title>
+  <link rel="icon" href="../assets/icons/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/admin/admin.css">
+  <link rel="stylesheet" href="../assets/admin/login.css">
+  <script type="module" src="../assets/admin/login.js"></script>
+</head>
+<body>
+  <div class="gate">
+    <div class="panel login-panel" id="panel">
+      <a class="rail-brand" href="../user/index.html"><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 2-10 13h6.5l-2 7 10-13h-6.5Z"/></svg></b><span>SPORT<span>ZONE</span><small>Khu vực làm việc nội bộ</small></span></a>
+      <h1>Đăng nhập nội bộ</h1>
+      <p class="sub">Dành cho quản trị viên và nhân viên SportZone. Đăng nhập xong hệ thống tự đưa bạn vào đúng trang làm việc theo vai trò.</p>
+      <div id="who-note" class="login-note" hidden></div>
+      <form id="login-form" novalidate>
+        <label class="field"><span>Email tài khoản</span>
+          <input name="email" type="email" required autocomplete="username" placeholder="ten@vidu.vn">
+        </label>
+        <label class="field"><span>Mật khẩu</span>
+          <span class="pw-wrap">
+            <input name="password" id="pw" type="password" required minlength="8" maxlength="72" autocomplete="current-password" placeholder="8–72 ký tự">
+            <button class="pw-eye" type="button" id="pw-eye" aria-label="Hiện mật khẩu">👁</button>
+          </span>
+        </label>
+        <p class="caps" id="caps" hidden>⚠ Caps Lock đang bật — mật khẩu có thể bị sai.</p>
+        <div id="err" class="login-err" role="alert" hidden></div>
+        <button class="btn primary" type="submit" id="submit">Đăng nhập vào hệ thống</button>
+      </form>
+      <details class="login-help">
+        <summary>Không đăng nhập được?</summary>
+        <p>Quên mật khẩu hoặc chưa có tài khoản: liên hệ quản trị viên cửa hàng để được cấp tài khoản / đặt lại mật khẩu (quản trị viên dùng trang quản trị hoặc lệnh <span class="mono">php tools/account.php reset-password email</span> trên máy chủ).</p>
+        <p>Tài khoản khách hàng không vào được khu vực này — hãy mua hàng ở trang cửa hàng như bình thường.</p>
+      </details>
+      <p class="mt"><a href="../user/index.html">← Về cửa hàng</a></p>
+    </div>
+  </div>
+</body>
+</html>
