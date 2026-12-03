@@ -56,7 +56,58 @@ export function catalog() {
   const staticSlug = cats.some(c => state.page === c[0] + '.html') ? state.page.replace(/\.(?:html|php)$/i, '') : '';
   const rawCategory = staticSlug || state.params.get('category') || '';
   const category = rawCategory && list.some(c => c.slug === rawCategory) ? rawCategory : '';
-  return `${title(category ? catName(category) : 'Khám phá sản phẩm', 'Trang bị phù hợp. Chuyển động tự tin.')}<nav class="tabs" aria-label="Danh mục sản phẩm"><a class="chip ${!category ? 'selected' : ''}" href="products.html" ${!category ? 'aria-current="page"' : ''}>Tất cả</a>${list.map(c => `<a class="chip ${c.slug === category ? 'selected' : ''}" href="${catUrl(c.slug)}" ${c.slug === category ? 'aria-current="page"' : ''}>${esc(c.name)}</a>`).join('')}</nav><div class="catalog-layout"><aside class="filters"><h3>Bộ lọc sản phẩm</h3><label>Tìm kiếm<input id="filter-q" value="${esc(state.params.get('q') || '')}" placeholder="Tên hoặc thương hiệu"></label><label>Danh mục<select id="filter-cat"><option value="">Tất cả danh mục</option>${list.map(c => `<option value="${esc(c.slug)}" ${c.slug === category ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label><label>Thương hiệu<select id="filter-brand"><option value="">Tất cả thương hiệu</option>${[...new Set(state.products.map(p => p.brand))].sort().map(b => `<option>${esc(b)}</option>`).join('')}</select></label><label>Khoảng giá<select id="filter-price"><option value="">Tất cả mức giá</option><option value="0-1000000">Dưới 1.000.000đ</option><option value="1000000-2000000">1.000.000 – 2.000.000đ</option><option value="2000000-99999999">Trên 2.000.000đ</option></select></label><button class="link" data-action="reset-filters">Xóa bộ lọc</button></aside><div><div class="results-head"><span id="result-count" aria-live="polite"></span><select id="filter-sort" aria-label="Sắp xếp"><option value="default">Gợi ý cho bạn</option><option value="low">Giá thấp đến cao</option><option value="high">Giá cao đến thấp</option><option value="name">Tên A → Z</option></select></div><div id="results" class="product-grid"></div></div></div>`;
+  return `
+    ${title(category ? catName(category) : 'Khám phá sản phẩm', 'Trang bị phù hợp. Chuyển động tự tin.')}
+    <nav class="tabs" aria-label="Danh mục sản phẩm">
+      <a class="chip ${!category ? 'selected' : ''}" href="products.html" ${!category ? 'aria-current="page"' : ''}>Tất cả</a>
+      ${list.map(c => `<a class="chip ${c.slug === category ? 'selected' : ''}" href="${catUrl(c.slug)}" ${c.slug === category ? 'aria-current="page"' : ''}>${esc(c.name)}</a>`).join('')}
+    </nav>
+    <div class="catalog-layout">
+      <aside class="filters">
+        <h3>Bộ lọc sản phẩm</h3>
+        <label>
+          Tìm kiếm
+          <input id="filter-q" value="${esc(state.params.get('q') || '')}" placeholder="Tên hoặc thương hiệu">
+        </label>
+        <label>
+          Danh mục
+          <select id="filter-cat">
+            <option value="">Tất cả danh mục</option>
+            ${list.map(c => `<option value="${esc(c.slug)}" ${c.slug === category ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+          </select>
+        </label>
+        <label>
+          Thương hiệu
+          <select id="filter-brand">
+            <option value="">Tất cả thương hiệu</option>
+            ${[...new Set(state.products.map(p => p.brand))].sort().map(b => `<option>${esc(b)}</option>`).join('')}
+          </select>
+        </label>
+        <label>
+          Khoảng giá
+          <select id="filter-price">
+            <option value="">Tất cả mức giá</option>
+            <option value="0-1000000">Dưới 1.000.000đ</option>
+            <option value="1000000-2000000">1.000.000 – 2.000.000đ</option>
+            <option value="2000000-99999999">Trên 2.000.000đ</option>
+          </select>
+        </label>
+        <button class="link" data-action="reset-filters">Xóa bộ lọc</button>
+      </aside>
+      <div>
+        <div class="results-head">
+          <span id="result-count" aria-live="polite"></span>
+          <select id="filter-sort" aria-label="Sắp xếp">
+            <option value="default">Gợi ý cho bạn</option>
+            <option value="low">Giá thấp đến cao</option>
+            <option value="high">Giá cao đến thấp</option>
+            <option value="name">Tên A → Z</option>
+          </select>
+        </div>
+        <div id="results" class="product-grid"></div>
+      </div>
+    </div>
+  `;
 }
 
 export const normalize = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
