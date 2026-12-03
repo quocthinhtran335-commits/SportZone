@@ -48,7 +48,85 @@ export function home() {
     const desc = meta?.desc || 'Khám phá sản phẩm nổi bật';
     return `<a class="category" href="${catUrl(c.slug)}"><img src="${esc(photo)}" alt="" loading="lazy"><strong>${esc(c.name)}</strong><span>${esc(desc)}</span><b class="chip-arr" aria-hidden="true"><i class="arr" aria-hidden="true"></i></b></a>`;
   }).join('');
-  return `<div class="hero"><img src="assets/img/hero.jpg" alt="Vận động viên cùng nhau chạy bộ"><div class="hero-copy"><div class="eyebrow">Born to move. Made for you.</div><h1><span>Chuyển động.</span> <span>Bứt phá.</span> <em>Là chính bạn.</em></h1><p>Từ bước chạy đầu tiên đến khoảnh khắc vượt giới hạn. Tìm trang bị dành cho hành trình của bạn.</p><a class="btn lime" href="products.html">Khám phá ngay <i class="arr" aria-hidden="true"></i></a></div><div class="hero-bottom">Move your own way.</div></div><div class="benefits"><div>${icon('truck')}<div><strong>Miễn phí vận chuyển</strong><p>Cho đơn từ 1.000.000đ</p></div></div><div>${icon('box')}<div><strong>Đổi trả trong 7 ngày</strong><p>Theo điều kiện sản phẩm</p></div></div><div>${icon('shield')}<div><strong>Chọn đúng trang bị</strong><p>Thông tin, size và đánh giá rõ ràng</p></div></div></div><section class="section"><div class="section-head"><div><div class="eyebrow">Find your sport</div><h2>Đam mê của bạn là gì?</h2></div><a href="products.html" class="link">Tất cả danh mục<i class="arr" aria-hidden="true"></i></a></div><div class="categories">${catCards}</div></section><section class="section" style="padding-top:10px"><div class="section-head"><div><div class="eyebrow">The SportZone edit</div><h2>Sẵn sàng cho buổi tập mới</h2><p>Những lựa chọn đáng khám phá cho tủ đồ thể thao.</p></div><a class="link" href="products.html">Xem tất cả<i class="arr" aria-hidden="true"></i></a></div><div class="product-grid">${picks.map(card).join('')}</div></section><section class="editorial"><div class="media"><img src="assets/img/basketball.jpg" alt="Sân bóng rổ và tinh thần đồng đội" loading="lazy"></div><div class="copy"><div class="eyebrow">Beyond the game</div><h2>Không chỉ là<br>một trận đấu.</h2><p>Là những buổi tập hết mình, những người đồng đội và niềm vui khi tiến bộ mỗi ngày.</p><a class="btn" href="basketball-shoes.html">Lên sân cùng SportZone<i class="arr" aria-hidden="true"></i></a></div></section><section class="newsletter"><div><div class="eyebrow">A little boost for your next move</div><h2>Thêm động lực. Bớt 10%.</h2><p>Dùng mã khi thanh toán · Giảm tối đa 200.000đ · Áp dụng theo điều kiện ưu đãi.</p></div><button class="code" data-action="copy-code">SPORT10<i class="arr" aria-hidden="true"></i></button></section>`;
+  return `
+    <div class="hero">
+      <img src="assets/img/hero.jpg" alt="Vận động viên cùng nhau chạy bộ">
+      <div class="hero-copy">
+        <div class="eyebrow">Born to move. Made for you.</div>
+        <h1>
+          <span>Chuyển động.</span>
+          <span>Bứt phá.</span>
+          <em>Là chính bạn.</em>
+        </h1>
+        <p>Từ bước chạy đầu tiên đến khoảnh khắc vượt giới hạn. Tìm trang bị dành cho hành trình của bạn.</p>
+        <a class="btn lime" href="products.html">Khám phá ngay <i class="arr" aria-hidden="true"></i></a>
+      </div>
+      <div class="hero-bottom">Move your own way.</div>
+    </div>
+    <div class="benefits">
+      <div>
+        ${icon('truck')}
+        <div>
+          <strong>Miễn phí vận chuyển</strong>
+          <p>Cho đơn từ 1.000.000đ</p>
+        </div>
+      </div>
+      <div>
+        ${icon('box')}
+        <div>
+          <strong>Đổi trả trong 7 ngày</strong>
+          <p>Theo điều kiện sản phẩm</p>
+        </div>
+      </div>
+      <div>
+        ${icon('shield')}
+        <div>
+          <strong>Chọn đúng trang bị</strong>
+          <p>Thông tin, size và đánh giá rõ ràng</p>
+        </div>
+      </div>
+    </div>
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">Find your sport</div>
+          <h2>Đam mê của bạn là gì?</h2>
+        </div>
+        <a href="products.html" class="link">Tất cả danh mục<i class="arr" aria-hidden="true"></i></a>
+      </div>
+      <div class="categories">${catCards}</div>
+    </section>
+    <section class="section" style="padding-top:10px">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">The SportZone edit</div>
+          <h2>Sẵn sàng cho buổi tập mới</h2>
+          <p>Những lựa chọn đáng khám phá cho tủ đồ thể thao.</p>
+        </div>
+        <a class="link" href="products.html">Xem tất cả<i class="arr" aria-hidden="true"></i></a>
+      </div>
+      <div class="product-grid">${picks.map(card).join('')}</div>
+    </section>
+    <section class="editorial">
+      <div class="media">
+        <img src="assets/img/basketball.jpg" alt="Sân bóng rổ và tinh thần đồng đội" loading="lazy">
+      </div>
+      <div class="copy">
+        <div class="eyebrow">Beyond the game</div>
+        <h2>Không chỉ là<br>một trận đấu.</h2>
+        <p>Là những buổi tập hết mình, những người đồng đội và niềm vui khi tiến bộ mỗi ngày.</p>
+        <a class="btn" href="basketball-shoes.html">Lên sân cùng SportZone<i class="arr" aria-hidden="true"></i></a>
+      </div>
+    </section>
+    <section class="newsletter">
+      <div>
+        <div class="eyebrow">A little boost for your next move</div>
+        <h2>Thêm động lực. Bớt 10%.</h2>
+        <p>Dùng mã khi thanh toán · Giảm tối đa 200.000đ · Áp dụng theo điều kiện ưu đãi.</p>
+      </div>
+      <button class="code" data-action="copy-code">SPORT10<i class="arr" aria-hidden="true"></i></button>
+    </section>
+  `;
 }
 
 export function catalog() {
@@ -139,7 +217,76 @@ export function detail() {
   const p = product(state.params.get('id'));
   if (!p) return title('Không tìm thấy sản phẩm') + '<a class="btn" href="products.html">Quay lại danh mục</a>';
   const rs = read('reviews', []).filter(r => r.product === p.id);
-  return `<div class="crumb"><a href="products.html">Sản phẩm</a> / <a href="${catUrl(p.cat)}">${esc(catName(p.cat))}</a> / ${esc(p.brand)}</div><div class="detail"><div><div class="detail-photo" style="${bgVar(p)}">${image(p).replace('<img', '<img class="detail-img"')}</div><p class="muted" style="font-size:12px;margin-top:12px">Ảnh theo dữ liệu gốc; nếu thiếu ảnh, hiển thị hình giữ chỗ.</p></div><div><div class="eyebrow">${esc(p.brand)} · ${esc(catName(p.cat))}</div><h1>${esc(p.name)}</h1><div class="price" id="variant-price">${money(p.variants[0].price)}${p.variants[0].originalPrice > p.variants[0].price ? ` <span class="old">${money(p.variants[0].originalPrice)}</span>` : ''}</div><p>${esc(p.description)}</p><div class="stock" id="variant-stock">Còn ${p.variants[0].stock} sản phẩm</div><form id="add-form"><p style="color:var(--ink);margin-bottom:5px">Chọn size / quy cách</p><div class="sizes">${p.sizes.map((s, i) => `<label><input type="radio" name="size" value="${esc(s)}" required ${i === 0 ? 'checked' : ''}>${esc(s)}</label>`).join('')}</div><label class="field">Số lượng<input name="qty" type="number" min="1" max="10" step="1" value="1" required style="width:90px"></label><div class="detail-actions"><button type="button" class="wish detail-wish ${wished(p.id) ? 'on' : ''}" data-action="wishlist" data-product="${esc(p.id)}" aria-pressed="${wished(p.id)}">${wished(p.id) ? '♥ Đã yêu thích' : '♥ Yêu thích'}</button><button class="btn lime" name="intent" value="add">Thêm vào giỏ +</button><button class="btn" name="intent" value="buy">Mua ngay<i class="arr" aria-hidden="true"></i></button></div></form><div class="notice">Miễn phí giao hàng từ 1.000.000đ. Giá và tồn kho được kiểm tra lại khi đặt hàng.</div><details><summary>Hướng dẫn chọn size</summary><p>Đo chiều dài bàn chân và đối chiếu bảng size của hãng. Với quần áo, chọn size thường mặc; nếu giữa hai size, cân nhắc size lớn hơn.</p></details></div></div><section class="section"><div class="section-head"><div><div class="eyebrow">Your experience matters</div><h2>Đánh giá sản phẩm (${rs.length})</h2></div></div>${rs.length ? rs.map(r => `<article class="review"><strong>${esc(r.name)}</strong> <span class="stars">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</span><small> · Đã mua hàng · ${new Date(r.date).toLocaleDateString('vi-VN')}</small><p>${esc(r.text)}</p></article>`).join('') : '<p class="muted">Chưa có đánh giá. Hãy chia sẻ trải nghiệm sau khi nhận hàng.</p>'}${canReview(p.id) ? `<form id="review-form" class="review-form panel" style="margin-top:25px"><h3>Đánh giá của bạn</h3><label class="field">Số sao<select name="rating">${[5, 4, 3, 2, 1].map(n => `<option value="${n}">${n} sao</option>`).join('')}</select></label><label class="field">Nhận xét<textarea name="text" required minlength="10" maxlength="1000" placeholder="Điều bạn thích về sản phẩm…"></textarea></label><button class="btn">Gửi đánh giá</button></form>` : `<div class="notice">${user() ? 'Bạn có thể đánh giá sau khi đơn hàng được giao.' : 'Đăng nhập và hoàn tất mua hàng để viết đánh giá.'}</div>`}</section><section><div class="section-head"><h2>Có thể bạn cũng thích</h2></div><div class="product-grid">${state.products.filter(x => x.cat === p.cat && x.id !== p.id).slice(0, 4).map(card).join('')}</div></section>`;
+  return `
+    <div class="crumb"><a href="products.html">Sản phẩm</a> / <a href="${catUrl(p.cat)}">${esc(catName(p.cat))}</a> / ${esc(p.brand)}</div>
+    <div class="detail">
+      <div>
+        <div class="detail-photo" style="${bgVar(p)}">${image(p).replace('<img', '<img class="detail-img"')}</div>
+        <p class="muted" style="font-size:12px;margin-top:12px">Ảnh theo dữ liệu gốc; nếu thiếu ảnh, hiển thị hình giữ chỗ.</p>
+      </div>
+      <div>
+        <div class="eyebrow">${esc(p.brand)} · ${esc(catName(p.cat))}</div>
+        <h1>${esc(p.name)}</h1>
+        <div class="price" id="variant-price">${money(p.variants[0].price)}${p.variants[0].originalPrice > p.variants[0].price ? ` <span class="old">${money(p.variants[0].originalPrice)}</span>` : ''}</div>
+        <p>${esc(p.description)}</p>
+        <div class="stock" id="variant-stock">Còn ${p.variants[0].stock} sản phẩm</div>
+        <form id="add-form">
+          <p style="color:var(--ink);margin-bottom:5px">Chọn size / quy cách</p>
+          <div class="sizes">${p.sizes.map((s, i) => `<label><input type="radio" name="size" value="${esc(s)}" required ${i === 0 ? 'checked' : ''}>${esc(s)}</label>`).join('')}</div>
+          <label class="field">
+            Số lượng
+            <input name="qty" type="number" min="1" max="10" step="1" value="1" required style="width:90px">
+          </label>
+          <div class="detail-actions">
+            <button type="button" class="wish detail-wish ${wished(p.id) ? 'on' : ''}" data-action="wishlist" data-product="${esc(p.id)}" aria-pressed="${wished(p.id)}">${wished(p.id) ? '♥ Đã yêu thích' : '♥ Yêu thích'}</button>
+            <button class="btn lime" name="intent" value="add">Thêm vào giỏ +</button>
+            <button class="btn" name="intent" value="buy">Mua ngay<i class="arr" aria-hidden="true"></i></button>
+          </div>
+        </form>
+        <div class="notice">Miễn phí giao hàng từ 1.000.000đ. Giá và tồn kho được kiểm tra lại khi đặt hàng.</div>
+        <details>
+          <summary>Hướng dẫn chọn size</summary>
+          <p>Đo chiều dài bàn chân và đối chiếu bảng size của hãng. Với quần áo, chọn size thường mặc; nếu giữa hai size, cân nhắc size lớn hơn.</p>
+        </details>
+      </div>
+    </div>
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">Your experience matters</div>
+          <h2>Đánh giá sản phẩm (${rs.length})</h2>
+        </div>
+      </div>
+      ${rs.length
+        ? rs.map(r => `
+          <article class="review">
+            <strong>${esc(r.name)}</strong> <span class="stars">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</span><small> · Đã mua hàng · ${new Date(r.date).toLocaleDateString('vi-VN')}</small>
+            <p>${esc(r.text)}</p>
+          </article>
+        `).join('')
+        : '<p class="muted">Chưa có đánh giá. Hãy chia sẻ trải nghiệm sau khi nhận hàng.</p>'}
+      ${canReview(p.id)
+        ? `
+          <form id="review-form" class="review-form panel" style="margin-top:25px">
+            <h3>Đánh giá của bạn</h3>
+            <label class="field">
+              Số sao
+              <select name="rating">${[5, 4, 3, 2, 1].map(n => `<option value="${n}">${n} sao</option>`).join('')}</select>
+            </label>
+            <label class="field">
+              Nhận xét
+              <textarea name="text" required minlength="10" maxlength="1000" placeholder="Điều bạn thích về sản phẩm…"></textarea>
+            </label>
+            <button class="btn">Gửi đánh giá</button>
+          </form>
+        `
+        : `<div class="notice">${user() ? 'Bạn có thể đánh giá sau khi đơn hàng được giao.' : 'Đăng nhập và hoàn tất mua hàng để viết đánh giá.'}</div>`}
+    </section>
+    <section>
+      <div class="section-head"><h2>Có thể bạn cũng thích</h2></div>
+      <div class="product-grid">${state.products.filter(x => x.cat === p.cat && x.id !== p.id).slice(0, 4).map(card).join('')}</div>
+    </section>
+  `;
 }
 
 export function updateVariant() {
