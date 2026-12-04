@@ -1,5 +1,6 @@
 SportZone — Cửa hàng thể thao trực tuyến
 SportZone là website bán đồ thể thao (giày, trang phục chạy bộ, bóng rổ, bóng đá, bóng chuyền, cầu lông) do Nhóm 07 xây dựng cho môn Lập trình Web. Hệ thống dùng PHP 8 với PDO MySQL, cơ sở dữ liệu MySQL/MariaDB và giao diện HTML/CSS/JavaScript (ES Modules). Website có 3 khu vực: khách hàng, quản trị viên và nhân viên.
+
 Cài đặt trên XAMPP
 Đặt mã nguồn vào C:\xampp\htdocs\SportZone, bật Apache và MySQL trong XAMPP Control Panel. Không chạy bằng Live Server vì trang cần gọi API PHP.
 Tạo cơ sở dữ liệu: mở phpMyAdmin, import tệp database/01_install_new.sql. Tệp này tạo database sports_shop_db gồm 30 bảng, 2 view và dữ liệu mẫu 126 sản phẩm.
@@ -7,6 +8,7 @@ Nếu nâng cấp từ database cũ: sao lưu trước, chạy database/02_upgra
 Cấu hình: sao chép api/core/config.local.example.php thành api/core/config.local.php rồi điền thông tin kết nối database, email và thanh toán. Tệp này đã bị chặn commit nên không lo lộ thông tin.
 Mở http://localhost/SportZone/ để kiểm tra. Có thể gọi http://localhost/SportZone/api/health.php để xem kết nối database có ổn không.
 Tạo tài khoản quản trị: đăng ký tài khoản thường trên website, lấy link xác thực email trong thư mục storage/mail/ (khi chạy local), sau đó cấp quyền bằng lệnh C:\xampp\php\php.exe tools/account.php admin email@example.com. Đăng nhập quản trị tại http://localhost/SportZone/admin/admin-login.html.
+
 Cấu trúc thư mục
 user/: các trang dành cho khách hàng (trang chủ, sản phẩm, giỏ hàng, thanh toán, đơn hàng...).
 assets/js/: JavaScript phía khách hàng. app.js khởi động trang, các chức năng nằm trong modules/ (sản phẩm, giỏ hàng, tài khoản...).
