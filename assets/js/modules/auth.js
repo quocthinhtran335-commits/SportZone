@@ -10,7 +10,43 @@ export function authNotice() {
 
 export function auth(kind) {
   const signup = kind === 'signup', forgot = kind === 'forgot';
-  return `<section class="auth"><div class="auth-picture"><img src="assets/img/hero.jpg" alt="Chạy bộ cùng nhau"><div><div class="eyebrow">Your next chapter</div><h2>Mỗi hành trình<br>bắt đầu từ bạn.</h2><p style="margin-top:20px">SportZone — Move your own way.</p></div></div><div class="auth-form"><div class="eyebrow">SportZone members</div><h1>${signup ? 'Tạo tài khoản' : forgot ? 'Quên mật khẩu?' : 'Chào mừng trở lại.'}</h1><p>${signup ? 'Lưu đơn hàng và chia sẻ trải nghiệm thể thao.' : forgot ? 'Nhập email đã đăng ký, chúng tôi sẽ gửi liên kết đặt lại mật khẩu.' : 'Đăng nhập để tiếp tục hành trình của bạn.'}</p>${!signup ? authNotice() : ''}<form id="${kind}-form">${signup ? field('Họ và tên', 'name', 'text', '', 'maxlength="80" autocomplete="name"') : ''}${field('Email', 'email', 'email', '', 'autocomplete="email"')}${!forgot ? field('Mật khẩu', 'password', 'password', '', 'minlength="8" maxlength="72" autocomplete="' + (signup ? 'new-password' : 'current-password') + '"') : ''}${signup ? field('Nhập lại mật khẩu', 'confirm', 'password', '', 'minlength="8" maxlength="72" autocomplete="new-password"') : ''}<div id="form-error" class="error" role="alert"></div><button class="btn">${signup ? 'Đăng ký tài khoản' : forgot ? 'Gửi liên kết đặt lại' : 'Đăng nhập'}<i class="arr" aria-hidden="true"></i></button></form><div id="reset-area"></div>${forgot ? '<a class="link" href="login.html">Quay lại đăng nhập</a>' : `<div style="display:flex;justify-content:space-between;gap:12px"><a class="link" href="${signup ? 'login' : 'signup'}.html?next=${encodeURIComponent(state.params.get('next') || 'profile.html')}">${signup ? 'Đã có tài khoản? Đăng nhập' : 'Chưa có tài khoản? Đăng ký'}</a>${!signup ? '<a class="link" href="forgot-password.html">Quên mật khẩu</a>' : ''}</div>`}${!signup ? '<p style="margin-top:14px"><a class="link" href="../admin/admin-login.html">Đăng nhập dành cho quản trị viên / nhân viên →</a></p>' : ''}<div class="notice">Thông tin tài khoản được lưu tại cửa hàng. Dùng mật khẩu từ 8 ký tự.</div></div></section>`;
+  return `
+    <section class="auth">
+      <div class="auth-picture">
+        <img src="assets/img/hero.jpg" alt="Chạy bộ cùng nhau">
+        <div>
+          <div class="eyebrow">Your next chapter</div>
+          <h2>Mỗi hành trình<br>bắt đầu từ bạn.</h2>
+          <p style="margin-top:20px">SportZone — Move your own way.</p>
+        </div>
+      </div>
+      <div class="auth-form">
+        <div class="eyebrow">SportZone members</div>
+        <h1>${signup ? 'Tạo tài khoản' : forgot ? 'Quên mật khẩu?' : 'Chào mừng trở lại.'}</h1>
+        <p>${signup ? 'Lưu đơn hàng và chia sẻ trải nghiệm thể thao.' : forgot ? 'Nhập email đã đăng ký, chúng tôi sẽ gửi liên kết đặt lại mật khẩu.' : 'Đăng nhập để tiếp tục hành trình của bạn.'}</p>
+        ${!signup ? authNotice() : ''}
+        <form id="${kind}-form">
+          ${signup ? field('Họ và tên', 'name', 'text', '', 'maxlength="80" autocomplete="name"') : ''}
+          ${field('Email', 'email', 'email', '', 'autocomplete="email"')}
+          ${!forgot ? field('Mật khẩu', 'password', 'password', '', 'minlength="8" maxlength="72" autocomplete="' + (signup ? 'new-password' : 'current-password') + '"') : ''}
+          ${signup ? field('Nhập lại mật khẩu', 'confirm', 'password', '', 'minlength="8" maxlength="72" autocomplete="new-password"') : ''}
+          <div id="form-error" class="error" role="alert"></div>
+          <button class="btn">${signup ? 'Đăng ký tài khoản' : forgot ? 'Gửi liên kết đặt lại' : 'Đăng nhập'}<i class="arr" aria-hidden="true"></i></button>
+        </form>
+        <div id="reset-area"></div>
+        ${forgot
+          ? '<a class="link" href="login.html">Quay lại đăng nhập</a>'
+          : `
+            <div style="display:flex;justify-content:space-between;gap:12px">
+              <a class="link" href="${signup ? 'login' : 'signup'}.html?next=${encodeURIComponent(state.params.get('next') || 'profile.html')}">${signup ? 'Đã có tài khoản? Đăng nhập' : 'Chưa có tài khoản? Đăng ký'}</a>
+              ${!signup ? '<a class="link" href="forgot-password.html">Quên mật khẩu</a>' : ''}
+            </div>
+          `}
+        ${!signup ? '<p style="margin-top:14px"><a class="link" href="../admin/admin-login.html">Đăng nhập dành cho quản trị viên / nhân viên →</a></p>' : ''}
+        <div class="notice">Thông tin tài khoản được lưu tại cửa hàng. Dùng mật khẩu từ 8 ký tự.</div>
+      </div>
+    </section>
+  `;
 }
 
 export function accountMenu() {
