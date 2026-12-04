@@ -42,7 +42,6 @@ export function auth(kind) {
               ${!signup ? '<a class="link" href="forgot-password.html">Quên mật khẩu</a>' : ''}
             </div>
           `}
-        ${!signup ? '<p style="margin-top:14px"><a class="link" href="../admin/admin-login.html">Đăng nhập dành cho quản trị viên / nhân viên →</a></p>' : ''}
         <div class="notice">Thông tin tài khoản được lưu tại cửa hàng. Dùng mật khẩu từ 8 ký tự.</div>
       </div>
     </section>
