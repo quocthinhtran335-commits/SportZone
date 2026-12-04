@@ -17,6 +17,7 @@ api/: các đầu mối xử lý phía máy chủ. api/index.php nhận yêu c�
 database/: các script tạo và nâng cấp cơ sở dữ liệu.
 tools/: công cụ chạy bằng dòng lệnh như cấp quyền admin, sao lưu database, dọn dữ liệu cũ.
 storage/: nơi lưu email gửi đi ở chế độ local và các bản sao lưu database.
+
 Cơ sở dữ liệu
 Database có 30 bảng và 2 view. Các nhóm bảng chính:
 Người dùng và bảo mật: Users, User_Addresses, Auth_Tokens, User_Sessions, Api_Rate_Limits.
@@ -25,22 +26,26 @@ Sản phẩm: Categories, Brands, Products, Product_Variants, Product_Images, Ca
 Thanh toán: Payments, QR_Payments, Refunds.
 Hỗ trợ: Chat_Sessions, Chat_Messages, Contact_Messages.
 View v_Product_Catalog tổng hợp giá và tồn kho theo sản phẩm, view v_Daily_Cashflow tổng hợp tiền thu và tiền hoàn theo ngày.
+
 Thanh toán
 COD: khách đặt hàng, đơn ở trạng thái chờ; quản trị viên xác nhận đã thu tiền sau khi giao hàng.
 VietQR: khách quét mã QR chuyển khoản ngay trên trang thanh toán; quản trị viên đối chiếu sao kê rồi xác nhận trong mục Đối soát.
 PayOS: thanh toán được xác nhận tự động qua webhook, trang thanh toán tự kiểm tra trạng thái mỗi 2 giây.
+
 Xác thực và bảo mật
 Đăng ký xong phải bấm link xác thực trong email (hiệu lực 24 giờ) mới đăng nhập được. Quên mật khẩu sẽ nhận link đặt lại mật khẩu hiệu lực 60 phút, dùng một lần.
 Mỗi tài khoản chỉ giữ một phiên đăng nhập: đăng nhập trên thiết bị mới sẽ thay thế phiên cũ. Đổi mật khẩu hoặc đặt lại mật khẩu đều hủy các phiên cũ.
 Các thao tác nhạy cảm như đăng nhập, đăng ký, gửi lại email xác thực đều có giới hạn số lần thử để chống dò mật khẩu và spam.
 Mọi yêu cầu thay đổi dữ liệu đều kèm CSRF token. Truy vấn database dùng PDO prepared statement để chống SQL injection. Dữ liệu hiển thị lên trang được mã hóa để chống XSS.
 Khi chạy local, email được lưu thành tệp .eml trong storage/mail/; khi gửi thật thì cấu hình Gmail SMTP bằng App Password trong config.local.php.
+
 Tính năng đáng chú ý
 Tìm kiếm sản phẩm không cần gõ dấu tiếng Việt; lọc theo danh mục, thương hiệu, khoảng giá và sắp xếp ngay trên trình duyệt.
 Giỏ hàng của khách chưa đăng nhập được lưu trong session, đăng nhập xong hệ thống tự gộp vào tài khoản. Mỗi size tối đa 10 sản phẩm.
 Danh sách yêu thích (tối đa 200 sản phẩm) dành cho khách đã đăng nhập.
 Chatbot tư vấn sản phẩm dùng Gemini, có giới hạn số lượt hỏi theo IP và tài khoản.
 Khách theo dõi được trạng thái giao hàng và lịch sử vận chuyển của đơn.
+
 Kiểm thử
 Các script trong thư mục tests/ tự tạo database tạm để kiểm tra rồi tự xóa sau khi chạy (cần MySQL đang bật):
 C:\xampp\php\php.exe tests/auth.php
