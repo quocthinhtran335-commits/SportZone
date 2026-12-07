@@ -4,7 +4,6 @@ import { auth, profile, resetPassword, runResetPassword, verifyEmail, runVerifyE
 import { cats, home, catalog, filter, detail, updateVariant, wishlistPage, info, productClickHandlers } from './modules/products.js';
 import { cartPage, checkout, orders, cartClickHandlers, cartFormHandlers } from './modules/cart.js';
 import { chatWidget, initChat } from './modules/chat.js';
-import { initSnow } from './modules/snow.js';
 import { header, footer } from './modules/layout.js';
 import { uiClickHandlers } from './modules/ui.js';
 import { wishlistClickHandlers } from './modules/wishlist.js';
@@ -61,7 +60,6 @@ function render() {
   });
   if (p === 'payment.html' && typeof window.initPaymentPage === 'function') window.initPaymentPage();
   initChat();
-  initSnow();
 }
 
 setRenderHook(render);
