@@ -559,3 +559,7 @@ details p{margin:12px 0 0}
 .timeline .dot{width:10px;height:10px;margin-top:5px;border-radius:50%;background:var(--lime);box-shadow:0 0 0 4px var(--lime-soft)}
 .timeline small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
 .timeline p{margin:4px 0 0;font-size:13.5px}
+
+/* ── Hiệu ứng tuyết rơi ────────────────────────────────────── */
+.sz-snow{position:fixed;inset:0;z-index:50;width:100%;height:100%;pointer-events:none}
+@media(prefers-reduced-motion:reduce){.sz-snow{display:none}}
