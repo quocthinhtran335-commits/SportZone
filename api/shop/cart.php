@@ -14,6 +14,26 @@ function cart_rows(?array $u): array {
     return $out;
 }
 
+function cart_fingerprint(array $items,string $couponCode,array $totals): string {
+    $lines=[];
+    foreach($items as $item) {
+        $lines[]=[
+            'variantId'=>(int)($item['variantId']??$item['variant_id']??0),
+            'quantity'=>(int)($item['qty']??$item['quantity']??0),
+            'unitPrice'=>(int)($item['price']??$item['unit_price']??0),
+        ];
+    }
+    usort($lines,fn($a,$b)=>$a['variantId']<=>$b['variantId']);
+    $payload=[
+        'items'=>$lines,
+        'coupon'=>strtoupper(trim($couponCode)),
+        'discount'=>(int)($totals['discount']??0),
+        'shipping'=>(int)($totals['shipping']??0),
+        'total'=>(int)($totals['total']??0),
+    ];
+    return hash('sha256',json_encode($payload,JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR));
+}
+
 function merge_guest(array $u): void {
     transaction(function()use($u){
         lock_user((int)$u['user_id']);

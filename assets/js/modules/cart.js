@@ -7,11 +7,23 @@ export const totals = () => state.data.totals;
 
 export function summary(isCheckout = false) {
   const t = totals();
-  return `<aside class="summary"><h2>Tóm tắt đơn hàng</h2><div class="sumline"><span>Tạm tính</span><span>${money(t.sub)}</span></div><div class="sumline"><span>Giảm giá ${state.coupon ? `(${esc(state.coupon)})` : ''}</span><span>−${money(t.discount)}</span></div><div class="sumline"><span>Vận chuyển</span><span>${t.shipping ? money(t.shipping) : 'Miễn phí'}</span></div><form id="coupon-form" class="coupon"><input name="code" placeholder="Mã giảm giá" aria-label="Mã giảm giá" value="${esc(state.coupon)}"><button class="btn small">Áp dụng</button></form><small>Thử SPORT10 hoặc FREESHIP · Dùng một mã/đơn.</small>${state.coupon ? '<button class="link" data-action="remove-coupon">Bỏ mã giảm giá</button>' : ''}<div class="sumline total"><span>Tổng cộng</span><span>${money(t.total)}</span></div>${isCheckout ? '' : '<a class="btn lime" href="checkout.html">Tiến hành đặt hàng<i class="arr" aria-hidden="true"></i></a><a class="btn light" href="products.html">Tiếp tục mua sắm</a>'}<p style="margin-top:15px;font-size:12px">Giá và số lượng được kiểm tra tại lúc xác nhận đơn.</p></aside>`;
+  const items = isCheckout ? `<div class="summary-items"><h3>Sản phẩm sẽ mua</h3>${state.cart.map(x => `<div class="summary-item"><strong>${esc(x.name)}</strong><span>Size ${esc(x.size)} · SL ${x.qty} · Đơn giá ${money(x.price)}</span></div>`).join('')}</div>` : '';
+  return `<aside class="summary"><h2>Tóm tắt đơn hàng</h2>${items}<div class="sumline"><span>Tạm tính</span><span>${money(t.sub)}</span></div><div class="sumline"><span>Giảm giá ${state.coupon ? `(${esc(state.coupon)})` : ''}</span><span>−${money(t.discount)}</span></div><div class="sumline"><span>Vận chuyển</span><span>${t.shipping ? money(t.shipping) : 'Miễn phí'}</span></div><form id="coupon-form" class="coupon"><input name="code" placeholder="Mã giảm giá" aria-label="Mã giảm giá" value="${esc(state.coupon)}"><button class="btn small">Áp dụng</button></form><small>Thử SPORT10 hoặc FREESHIP · Dùng một mã/đơn.</small>${state.coupon ? '<button class="link" data-action="remove-coupon">Bỏ mã giảm giá</button>' : ''}<div class="sumline total"><span>Tổng cộng</span><span>${money(t.total)}</span></div>${isCheckout ? '' : '<a class="btn lime" href="checkout.html">Tiến hành đặt hàng<i class="arr" aria-hidden="true"></i></a><a class="btn light" href="products.html">Tiếp tục mua sắm</a>'}<p style="margin-top:15px;font-size:12px">Giá và số lượng được kiểm tra tại lúc xác nhận đơn.</p></aside>`;
 }
 
 export function updateSummary() {
   if ($('.summary')) $('.summary').outerHTML = summary(state.page === 'checkout.html');
+  if (state.page === 'checkout.html') {
+    const form = $('#checkout-form');
+    if (form) {
+      const fingerprint = form.elements.expectedCartFingerprint;
+      const total = form.elements.expectedTotal;
+      if (fingerprint) fingerprint.value = state.data.cartFingerprint || '';
+      if (total) total.value = state.data.totals?.total ?? '';
+      const confirmation = form.querySelector('[data-checkout-confirm]');
+      if (confirmation) confirmation.checked = false;
+    }
+  }
 }
 
 export function cartPage() {
@@ -29,8 +41,10 @@ export function checkout() {
   if (!user()) return title('Thanh toán') + requireLogin();
   const u = user();
   const paymentMethods = typeof window.checkoutPaymentMethods === 'function' ? window.checkoutPaymentMethods() : '';
+  const t = totals();
+  const fingerprint = state.data.cartFingerprint || '';
   return title('Hoàn tất đơn hàng', 'Giỏ hàng → Thông tin giao hàng → Xác nhận') +
-    `<div class="shopping"><form class="panel" id="checkout-form"><h2>Thông tin nhận hàng</h2><div class="two">${field('Họ và tên người nhận', 'name', 'text', u.name, 'maxlength="80"')}${field('Số điện thoại', 'phone', 'tel', u.phone || '', 'pattern="[0-9]{9,11}"')}</div>${field('Địa chỉ đầy đủ (số nhà, phường/xã, tỉnh/thành)', 'address', 'text', u.address || '', 'minlength="10" maxlength="250"')}<label class="field">Ghi chú (không bắt buộc)<textarea name="note" maxlength="300" placeholder="Lưu ý cho người giao hàng"></textarea></label>${paymentMethods}<label style="font-size:12px"><input type="checkbox" required> Tôi xác nhận thông tin đặt hàng chính xác.</label><div id="form-error" class="error" role="alert"></div><button class="btn lime" style="width:100%;margin-top:20px"><span id="checkout-submit-label">Xác nhận đặt hàng</span><i class="arr" aria-hidden="true"></i></button></form>${summary(true)}</div>`;
+    `<div class="shopping"><form class="panel" id="checkout-form" data-checkout-fingerprint="${esc(fingerprint)}" data-checkout-total="${esc(t.total)}"><h2>Thông tin nhận hàng</h2><div class="two">${field('Họ và tên người nhận', 'name', 'text', u.name, 'maxlength="80"')}${field('Số điện thoại', 'phone', 'tel', u.phone || '', 'pattern="[0-9]{9,11}"')}</div>${field('Địa chỉ đầy đủ (số nhà, phường/xã, tỉnh/thành)', 'address', 'text', u.address || '', 'minlength="10" maxlength="250"')}<label class="field">Ghi chú (không bắt buộc)<textarea name="note" maxlength="300" placeholder="Lưu ý cho người giao hàng"></textarea></label>${paymentMethods}<input type="hidden" name="expectedCartFingerprint" value="${esc(fingerprint)}"><input type="hidden" name="expectedTotal" value="${esc(t.total)}"><label style="font-size:12px"><input type="checkbox" data-checkout-confirm required> Tôi xác nhận thông tin đặt hàng chính xác.</label><div id="form-error" class="error" role="alert"></div><button class="btn lime" style="width:100%;margin-top:20px"><span id="checkout-submit-label">Xác nhận đặt hàng</span><i class="arr" aria-hidden="true"></i></button></form>${summary(true)}</div>`;
 }
 
 const statuses = ['Chờ xác nhận', 'Đang chuẩn bị', 'Đang giao hàng', 'Đã giao hàng'];

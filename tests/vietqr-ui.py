@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright, expect
 
 BASE='http://127.0.0.1:8787'
 state={'csrf':'test','user':{'id':1,'name':'Nguyễn Minh Anh','phone':'0901234567','address':'123 Nguyễn Trãi, Phường Bến Thành, TP.HCM','email':'test@example.test','role':'CUSTOMER'},
-    'products':[],'cart':[{'variantId':1,'qty':1}],'coupon':'','totals':{'sub':125000,'discount':0,'shipping':0,'total':125000},'orders':[],'adminOrders':[],'contacts':[],'reviews':[],'warning':'','bank':{'enabled':False},'vietqr':{'enabled':True,'automatic':False,'bankName':'MB Bank'}}
+    'products':[],'cart':[{'variantId':1,'qty':1}],'coupon':'','cartFingerprint':'test-cart-fingerprint','totals':{'sub':125000,'discount':0,'shipping':0,'total':125000},'orders':[],'adminOrders':[],'contacts':[],'reviews':[],'warning':'','bank':{'enabled':False},'vietqr':{'enabled':True,'automatic':False,'bankName':'MB Bank'}}
 payment={'id':'SZ-TEST-1','amount':125000,'status':'PENDING','orderStatus':'PENDING','provider':'VIETQR','automatic':False,'transactionId':None,'bankName':'MB Bank','accountNo':'0847706939','accountName':'TRAN QUOC THINH','description':'SZTEST1',
     'imageUrl':'https://img.vietqr.io/image/970422-0847706939-compact.png?amount=125000&addInfo=SZTEST1&accountName=TRAN%20QUOC%20THINH','qrPayload':None,'checkoutUrl':None,'expired':False,'expiresAt':None,'serverTime':datetime.now(timezone.utc).isoformat()}
 with sync_playwright() as pw:
@@ -39,7 +39,7 @@ with sync_playwright() as pw:
     page.wait_for_url('**/payment.html?order=SZ-TEST-1')
     expect(page.locator('#vietqr-image')).to_be_visible()
     page.wait_for_function('document.querySelector("#vietqr-image").naturalWidth>0')
-    assert submits[0]['payment']=='vietqr' and submits[0]['expectedTotal']==125000
+    assert submits[0]['payment']=='vietqr' and submits[0]['expectedTotal']==125000 and submits[0]['expectedCartFingerprint']=='test-cart-fingerprint'
     expect(page.locator('.qr-waiting')).to_have_text('Chờ cửa hàng xác nhận tiền về')
     images=Path(tempfile.mkdtemp(prefix='sportzone-vietqr-ui-'))
     page.locator('#vietqr-image').screenshot(path=str(images/'qr.png'))
@@ -64,6 +64,7 @@ with sync_playwright() as pw:
     payment.update(provider='PAYOS',automatic=True,imageUrl=None,qrPayload=decoded.text,expiresAt=(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat())
     page.goto(BASE+'/user/payment.html?order=SZ-TEST-1&status=PAID&code=00',wait_until='networkidle')
     expect(page.locator('#payment-heading')).to_have_text('Quét mã để thanh toán')
+    page.locator('.sz-chat').evaluate('(e)=>e.style.display="none"')
     page.locator('#vietqr-image').screenshot(path=str(images/'payos-qr.png'))
     assert zxingcpp.read_barcode(Image.open(images/'payos-qr.png')).text==decoded.text
     page.locator('#vietqr-image').evaluate('(e)=>e.dataset.identity="unchanged"')

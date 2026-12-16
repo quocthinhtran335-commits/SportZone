@@ -150,8 +150,10 @@ export function acceptState(data, requestSeq = stateRequestSeq.get(data)) {
   }
 }
 
-export async function refresh() {
-  acceptState(await request('state'));
+export async function refresh(rerender = false) {
+  const accepted = acceptState(await request('state'));
+  if (rerender && accepted) renderHook();
+  return accepted;
 }
 
 export async function mutate(action, data, rerender = true) {

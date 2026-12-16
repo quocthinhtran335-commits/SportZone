@@ -13,9 +13,8 @@ if (($argv[1] ?? '') === '--coupon-worker') {
     $testDb = $argv[2];
     $userId = (int)$argv[3];
     $checkoutKey = $argv[4];
-    $expectedTotal = (int)$argv[5];
-    $readyFile = $argv[6];
-    $goFile = $argv[7];
+    $readyFile = $argv[5];
+    $goFile = $argv[6];
 
     $config['db_name'] = $testDb;
     require_once __DIR__ . '/../api/shop.php';
@@ -38,6 +37,9 @@ if (($argv[1] ?? '') === '--coupon-worker') {
     }
 
     try {
+        $workerCart = cart_rows($u);
+        $workerTotals = coupon_calc($workerCart, 'RACE1', $u);
+        $workerFingerprint = cart_fingerprint($workerCart, 'RACE1', $workerTotals);
         $orderCode = checkout_order([
             'key' => $checkoutKey,
             'name' => 'Khách Race ' . $userId,
@@ -45,7 +47,8 @@ if (($argv[1] ?? '') === '--coupon-worker') {
             'address' => '123 Đường Kiểm Thử, Quận 1, TP.HCM',
             'note' => '',
             'payment' => 'cod',
-            'expectedTotal' => $expectedTotal,
+            'expectedCartFingerprint' => $workerFingerprint,
+            'expectedTotal' => $workerTotals['total'],
         ], $u);
         echo json_encode(['ok' => true, 'userId' => $userId, 'orderCode' => $orderCode], JSON_UNESCAPED_UNICODE) . PHP_EOL;
         exit(0);
@@ -87,6 +90,14 @@ function check(bool $condition, string $name): void {
 
 function rejected(callable $fn, int $status, string $name): void {
     try { $fn(); } catch (ApiError $e) { check($e->getCode() === $status, $name . " (HTTP $status)"); return; }
+    throw new RuntimeException('FAIL: accepted ' . $name);
+}
+
+function rejected_code(callable $fn, int $status, string $code, string $name): void {
+    try { $fn(); } catch (ApiError $e) {
+        check($e->getCode() === $status && $e->apiCode === $code, $name . " (HTTP $status, $code)");
+        return;
+    }
     throw new RuntimeException('FAIL: accepted ' . $name);
 }
 
@@ -219,8 +230,8 @@ try {
     $ready2 = $tmpDir . DIRECTORY_SEPARATOR . 'r2';
     $goFile = $tmpDir . DIRECTORY_SEPARATOR . 'go';
 
-    $cmd1 = escapeshellarg($phpBin) . ' ' . escapeshellarg($script) . ' --coupon-worker ' . escapeshellarg($testDb) . ' 9502 ' . escapeshellarg('race-checkout-key-9502') . ' ' . $expectedTotal . ' ' . escapeshellarg($ready1) . ' ' . escapeshellarg($goFile);
-    $cmd2 = escapeshellarg($phpBin) . ' ' . escapeshellarg($script) . ' --coupon-worker ' . escapeshellarg($testDb) . ' 9503 ' . escapeshellarg('race-checkout-key-9503') . ' ' . $expectedTotal . ' ' . escapeshellarg($ready2) . ' ' . escapeshellarg($goFile);
+    $cmd1 = escapeshellarg($phpBin) . ' ' . escapeshellarg($script) . ' --coupon-worker ' . escapeshellarg($testDb) . ' 9502 ' . escapeshellarg('race-checkout-key-9502') . ' ' . escapeshellarg($ready1) . ' ' . escapeshellarg($goFile);
+    $cmd2 = escapeshellarg($phpBin) . ' ' . escapeshellarg($script) . ' --coupon-worker ' . escapeshellarg($testDb) . ' 9503 ' . escapeshellarg('race-checkout-key-9503') . ' ' . escapeshellarg($ready2) . ' ' . escapeshellarg($goFile);
 
     $spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
     $p1 = proc_open($cmd1, $spec, $pipes1);
@@ -322,9 +333,12 @@ try {
     query("INSERT INTO Product_Variants (variant_id,product_id,sku,size,color,price,stock_quantity,is_active) VALUES
         (9603,9501,'SKU-T234-100K-A','42','DEFAULT',100000,10,1),
         (9604,9501,'SKU-T234-100K-B','43','DEFAULT',100000,10,1),
-        (9605,9501,'SKU-T234-1D','44','DEFAULT',1,10,1)");
+        (9605,9501,'SKU-T234-1D','44','DEFAULT',1,10,1),
+        (9606,9501,'SKU-T234-500K-A','42','DEFAULT',500000,10,1),
+        (9607,9501,'SKU-T234-500K-B','43','DEFAULT',500000,10,1)");
     query("INSERT INTO Coupons (coupon_id,code,discount_type,discount_value,min_order_value,usage_limit,per_user_limit,starts_at,expiry_date,is_active) VALUES
-        (9603,'FIX200K','FIXED',200000,0,5,5,DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 DAY),DATE_ADD(UTC_TIMESTAMP(),INTERVAL 7 DAY),1)");
+        (9603,'FIX200K','FIXED',200000,0,5,5,DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 DAY),DATE_ADD(UTC_TIMESTAMP(),INTERVAL 7 DAY),1),
+        (9604,'C07ONE','FIXED',50000,0,1,1,DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 DAY),DATE_ADD(UTC_TIMESTAMP(),INTERVAL 7 DAY),1)");
     query('DELETE FROM Cart_Items WHERE user_id=9502');
     query('INSERT INTO Cart_Items (user_id,variant_id,quantity) VALUES (9502,9603,1),(9502,9604,1),(9502,9605,1)');
     $_SESSION['coupon'] = 'FIX200K';
@@ -335,6 +349,11 @@ try {
         'address' => '123 Đường Kiểm Thử Quận 1',
         'note' => '',
         'payment' => 'cod',
+        'expectedCartFingerprint' => cart_fingerprint(
+            cart_rows($cust1),
+            'FIX200K',
+            coupon_calc(cart_rows($cust1), 'FIX200K', $cust1),
+        ),
         'expectedTotal' => 30001,
     ], $cust1);
     $_SESSION['coupon'] = '';
@@ -349,6 +368,79 @@ try {
         $sumItemDisc += $disc;
     }
     check(count($chkItems) === 3 && $allWithinGross && $sumItemDisc === 200000, 'Phân bổ giảm giá [100000, 100000, 1] với FIXED 200000 không vỡ chk_item_money');
+
+    // PHẦN 6: C07 - SIZE, SỐ LƯỢNG, GIÁ VÀ COUPON KHÔNG ĐƯỢC ẨN SAU CÙNG TỔNG
+    query('DELETE FROM Cart_Items WHERE user_id=9503');
+    query('INSERT INTO Cart_Items (user_id,variant_id,quantity) VALUES (9503,9606,1)');
+    $_SESSION['coupon'] = 'C07ONE';
+    $c07BeforeCart = cart_rows($cust2);
+    $c07BeforeTotals = coupon_calc($c07BeforeCart, 'C07ONE', $cust2);
+    $c07BeforeFingerprint = cart_fingerprint($c07BeforeCart, 'C07ONE', $c07BeforeTotals);
+    check($c07BeforeTotals['total'] === 480000, 'C07: giỏ size 42 có tổng 480000');
+
+    query('DELETE FROM Cart_Items WHERE user_id=9503');
+    query('INSERT INTO Cart_Items (user_id,variant_id,quantity) VALUES (9503,9607,1)');
+    $c07StockBefore = (int)one('SELECT stock_quantity FROM Product_Variants WHERE variant_id=9607')['stock_quantity'];
+    $c07Key = 'c07-size-race-001';
+    rejected_code(fn() => checkout_order([
+        'key' => $c07Key,
+        'name' => 'Khách C07',
+        'phone' => '0900000002',
+        'address' => '123 Đường Kiểm Thử Quận 1',
+        'note' => '',
+        'payment' => 'cod',
+        'expectedCartFingerprint' => $c07BeforeFingerprint,
+        'expectedTotal' => $c07BeforeTotals['total'],
+    ], $cust2), 409, 'CART_CHANGED', 'C07: đổi size cùng giá buộc xác nhận lại');
+    check((int)one('SELECT COUNT(*) n FROM Orders WHERE checkout_key=?', [$c07Key]) === 0, 'C07: mismatch không tạo đơn');
+    check((int)one('SELECT stock_quantity FROM Product_Variants WHERE variant_id=9607')['stock_quantity'] === $c07StockBefore, 'C07: mismatch không trừ tồn size 43');
+    check((int)one("SELECT COUNT(*) n FROM Coupon_Usage WHERE coupon_id=9604 AND status IN ('RESERVED','USED')")['n'] === 0, 'C07: mismatch không giữ coupon');
+
+    $fpBase = cart_fingerprint([['variantId' => 1, 'qty' => 1, 'price' => 100000]], '', ['discount' => 0, 'shipping' => 0, 'total' => 100000]);
+    $fpQuantity = cart_fingerprint([['variant_id' => '1', 'qty' => 2, 'price' => 50000]], '', ['discount' => 0, 'shipping' => 0, 'total' => 100000]);
+    $fpPrice = cart_fingerprint([['variantId' => 1, 'qty' => 1, 'price' => 110000]], '', ['discount' => 10000, 'shipping' => 0, 'total' => 100000]);
+    $fpCoupon = cart_fingerprint([['variantId' => 1, 'qty' => 1, 'price' => 100000]], 'C07ONE', ['discount' => 0, 'shipping' => 0, 'total' => 100000]);
+    $fpDisplayBase = cart_fingerprint([
+        ['variantId' => 1, 'qty' => 1, 'price' => 60000, 'image' => 'old-1.jpg'],
+        ['variantId' => 2, 'qty' => 1, 'price' => 40000, 'image' => 'old-2.jpg'],
+    ], '', ['discount' => 0, 'shipping' => 0, 'total' => 100000]);
+    $fpDisplayReordered = cart_fingerprint([
+        ['variant_id' => '2', 'qty' => 1, 'price' => 40000, 'image' => 'new-2.jpg'],
+        ['variant_id' => '1', 'qty' => 1, 'price' => 60000, 'image' => 'new-1.jpg'],
+    ], '', ['discount' => 0, 'shipping' => 0, 'total' => 100000]);
+    check($fpBase !== $fpQuantity && $fpBase !== $fpPrice && $fpBase !== $fpCoupon, 'C07: fingerprint phân biệt số lượng, giá và coupon dù tổng bằng nhau');
+    check($fpDisplayBase === $fpDisplayReordered, 'C07: fingerprint bỏ qua ảnh và thứ tự dòng, đồng thời chuẩn hóa variantId/variant_id');
+
+    $c07AfterCart = cart_rows($cust2);
+    $c07AfterTotals = coupon_calc($c07AfterCart, 'C07ONE', $cust2);
+    $c07AfterFingerprint = cart_fingerprint($c07AfterCart, 'C07ONE', $c07AfterTotals);
+    $c07Order = checkout_order([
+        'key' => $c07Key,
+        'name' => 'Khách C07',
+        'phone' => '0900000002',
+        'address' => '123 Đường Kiểm Thử Quận 1',
+        'note' => 'Giữ lại thông tin đã xác nhận',
+        'payment' => 'cod',
+        'expectedCartFingerprint' => $c07AfterFingerprint,
+        'expectedTotal' => $c07AfterTotals['total'],
+    ], $cust2);
+    $c07Replay = checkout_order([
+        'key' => $c07Key,
+        'name' => 'Dữ liệu gửi lại',
+        'phone' => '0900000003',
+        'address' => 'Địa chỉ gửi lại không được dùng',
+        'note' => '',
+        'payment' => 'cod',
+        'expectedCartFingerprint' => $c07AfterFingerprint,
+        'expectedTotal' => $c07AfterTotals['total'],
+    ], $cust2);
+    check($c07Replay === $c07Order, 'C07: gửi lại cùng key sau khi giỏ rỗng trả đúng đơn cũ');
+    check((int)one('SELECT COUNT(*) n FROM Orders WHERE checkout_key=?', [$c07Key]) === 1, 'C07: cùng key chỉ tạo một đơn');
+    $c07Item = one('SELECT variant_id,size_snapshot,quantity FROM Order_Items oi JOIN Orders o ON o.order_id=oi.order_id WHERE o.checkout_key=?', [$c07Key]);
+    check((int)$c07Item['variant_id'] === 9607 && $c07Item['size_snapshot'] === '43' && (int)$c07Item['quantity'] === 1, 'C07: đơn thành công chứa đúng size 43');
+    check((int)one('SELECT stock_quantity FROM Product_Variants WHERE variant_id=9607')['stock_quantity'] === $c07StockBefore - 1, 'C07: tồn size 43 chỉ giảm một lần');
+    check((int)one("SELECT COUNT(*) n FROM Coupon_Usage WHERE coupon_id=9604 AND status IN ('RESERVED','USED')")['n'] === 1, 'C07: coupon chỉ được giữ một lần');
+    check((int)one('SELECT COUNT(*) n FROM Cart_Items WHERE user_id=9503')['n'] === 0, 'C07: giỏ được xóa sau đơn thành công');
 
     echo 'Tất cả kiểm thử mục 2, 3, 4 đã đạt.' . PHP_EOL;
 } finally {
