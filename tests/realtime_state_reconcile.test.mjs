@@ -334,6 +334,66 @@ test('filtering products and toggling wishlist after realtime update render the 
   assert.equal(state.products.find(p => p.productId === 1).image, 'images/fresh.jpg');
 });
 
+test('out-of-order wishlist state responses keep the newest wishlist and realtime image', async () => {
+  const nodes = createNodes([1]);
+  acceptState(makeStatePayload({ product1Image: 'images/old.jpg', wishlist: [] }));
+
+  const wishlistA = createDeferred();
+  const wishlistB = createDeferred();
+  const imageSync = createDeferred();
+  let wishlistRequestCount = 0;
+
+  fetchHandler = url => {
+    if (url.includes('action=wishlist')) {
+      wishlistRequestCount += 1;
+      return wishlistRequestCount === 1 ? wishlistA.promise : wishlistB.promise;
+    }
+    if (url.includes('action=product_images')) return imageSync.promise;
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  };
+
+  initRealtime();
+  const ws = wsInstances[0];
+
+  const requestA = mutate('wishlist', { product: 'shoe-1' });
+
+  // The image update happens while A is still waiting for its state response.
+  ws.emitMessage({ type: 'product.image.changed', productId: 1 });
+  imageSync.resolve(apiResponse([{ productId: 1, image: 'images/realtime.jpg' }]));
+  await flushMicrotasks();
+  imageInstances[0].triggerLoad();
+
+  const requestB = mutate('wishlist', { product: 'shoe-1' });
+  wishlistB.resolve(apiResponse(makeStatePayload({
+    product1Image: 'images/old.jpg',
+    wishlist: [],
+  })));
+  await requestB;
+
+  // B is newer, but the older request A is still in flight. Keep the
+  // realtime image record until A settles so B cannot lose the image.
+  assert.equal(state.data.wishlist.length, 0);
+  assert.equal(state.products.find(p => p.productId === 1).image, 'images/realtime.jpg');
+  assert.equal(state.cart.find(p => p.productId === 1).image, 'images/realtime.jpg');
+  assert.equal(realtimeImageCount(), 1);
+
+  wishlistA.resolve(apiResponse(makeStatePayload({
+    product1Image: 'images/old.jpg',
+    wishlist: ['shoe-1'],
+  })));
+  await requestA;
+
+  // A is stale and must not roll back B. Once A settles, the image record
+  // can be released without retaining request-related memory.
+  assert.deepEqual(state.data.wishlist, []);
+  assert.equal(state.products.find(p => p.productId === 1).image, 'images/realtime.jpg');
+  assert.equal(state.cart.find(p => p.productId === 1).image, 'images/realtime.jpg');
+  assert.equal(state.data.products.find(p => p.productId === 1).image, 'images/realtime.jpg');
+  assert.equal(state.data.cart.find(p => p.productId === 1).image, 'images/realtime.jpg');
+  assert.equal(nodes.get(1).imgNode.src, expectedUrl('images/realtime.jpg'));
+  assert.equal(realtimeImageCount(), 0);
+});
+
 test('admin deleting image (placeholder fallback) is preserved against stale cart/wishlist state responses', async () => {
   const nodes = createNodes([1]);
   acceptState(makeStatePayload({ product1Image: 'images/before-delete.jpg' }));

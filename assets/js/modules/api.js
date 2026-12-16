@@ -1,7 +1,17 @@
 // Trạng thái dùng chung, hàm gọi API (fetch) và các tiện ích DOM/format cho Frontend.
-import { beginStateRequest, reconcileStateImages } from './product-image-state.mjs';
+import {
+  beginStateRequest,
+  completeStateRequest,
+  reconcileStateImages,
+  registerStateRequest,
+  settleStateRequest,
+  stateRequestGeneration,
+} from './product-image-state.mjs';
 
 const stateRequestSeq = new WeakMap();
+const stateActions = new Set(['state', 'login', 'logout', 'profile', 'cart', 'coupon', 'order', 'review', 'contact', 'wishlist']);
+let latestAcceptedStateRequest = 0;
+let latestAcceptedStateGeneration = stateRequestGeneration();
 
 export function makeKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(24)), x => x.toString(16).padStart(2, '0')).join('');
@@ -78,39 +88,66 @@ export function notify(s) {
 
 export async function request(action, data) {
   const requestSeq = beginStateRequest();
-  const response = await fetch(
-    '../api/index.php?action=' + encodeURIComponent(action),
-    data === undefined
-      ? { credentials: 'same-origin', cache: 'no-store' }
-      : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': state.csrf }, body: JSON.stringify(data) },
-  );
-  let result;
-  try { result = await response.json(); }
-  catch { throw Error('PHP chưa hoạt động. Hãy mở web qua http://localhost/SportZone/ bằng Apache của XAMPP.'); }
-  if (!response.ok || !result.ok) {
-    const err = Error(result.error || 'Không kết nối được máy chủ.');
-    err.code = result.code || '';
-    if (err.code === 'SESSION_REPLACED') {
-      notify(err.message);
-      setTimeout(() => { location.href = 'login.html?kicked=1'; }, 1400);
+  const tracksState = stateActions.has(action);
+  if (tracksState) registerStateRequest(requestSeq);
+  let succeeded = false;
+  try {
+    const response = await fetch(
+      '../api/index.php?action=' + encodeURIComponent(action),
+      data === undefined
+        ? { credentials: 'same-origin', cache: 'no-store' }
+        : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': state.csrf }, body: JSON.stringify(data) },
+    );
+    let result;
+    try { result = await response.json(); }
+    catch { throw Error('PHP chưa hoạt động. Hãy mở web qua http://localhost/SportZone/ bằng Apache của XAMPP.'); }
+    if (!response.ok || !result.ok) {
+      const err = Error(result.error || 'Không kết nối được máy chủ.');
+      err.code = result.code || '';
+      if (err.code === 'SESSION_REPLACED') {
+        notify(err.message);
+        setTimeout(() => { location.href = 'login.html?kicked=1'; }, 1400);
+      }
+      throw err;
     }
-    throw err;
+    if (result.data && typeof result.data === 'object') stateRequestSeq.set(result.data, requestSeq);
+    succeeded = true;
+    return result.data;
+  } finally {
+    if (tracksState) {
+      if (succeeded) settleStateRequest(requestSeq);
+      else completeStateRequest(requestSeq);
+    }
   }
-  if (result.data && typeof result.data === 'object') {
-    stateRequestSeq.set(result.data, requestSeq);
-  }
-  return result.data;
 }
 
 export function acceptState(data, requestSeq = stateRequestSeq.get(data)) {
-  reconcileStateImages(data, requestSeq);
-  state.data = data;
-  state.csrf = data.csrf;
-  state.categories = Array.isArray(data.categories) ? data.categories : [];
-  state.products = data.products;
-  state.cart = data.cart;
-  state.coupon = data.coupon;
-  window.stateData = data;
+  const effectiveSeq = typeof requestSeq === 'number' && Number.isFinite(requestSeq)
+    ? requestSeq
+    : beginStateRequest();
+  const generation = stateRequestGeneration();
+  if (generation !== latestAcceptedStateGeneration) {
+    latestAcceptedStateGeneration = generation;
+    latestAcceptedStateRequest = 0;
+  }
+  if (effectiveSeq < latestAcceptedStateRequest) {
+    completeStateRequest(effectiveSeq);
+    return false;
+  }
+  try {
+    reconcileStateImages(data, effectiveSeq);
+    state.data = data;
+    state.csrf = data.csrf;
+    state.categories = Array.isArray(data.categories) ? data.categories : [];
+    state.products = data.products;
+    state.cart = data.cart;
+    state.coupon = data.coupon;
+    window.stateData = data;
+    if (stateRequestSeq.has(data)) latestAcceptedStateRequest = effectiveSeq;
+    return true;
+  } finally {
+    completeStateRequest(effectiveSeq);
+  }
 }
 
 export async function refresh() {
@@ -119,7 +156,7 @@ export async function refresh() {
 
 export async function mutate(action, data, rerender = true) {
   const result = await request(action, data);
-  acceptState(result);
-  if (rerender) renderHook();
+  const accepted = acceptState(result);
+  if (rerender && accepted) renderHook();
   return result;
 }
