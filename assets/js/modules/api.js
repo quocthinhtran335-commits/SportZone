@@ -104,6 +104,7 @@ export async function request(action, data) {
     if (!response.ok || !result.ok) {
       const err = Error(result.error || 'Không kết nối được máy chủ.');
       err.code = result.code || '';
+      err.status = response.status;
       if (err.code === 'SESSION_REPLACED') {
         notify(err.message);
         setTimeout(() => { location.href = 'login.html?kicked=1'; }, 1400);

@@ -1,14 +1,19 @@
 // Giỏ hàng, tính tiền, mã giảm giá, thanh toán, lịch sử đơn hàng và theo dõi vận chuyển.
-import { state, $, esc, money, user, product, title, empty, field, mutate, notify } from './api.js';
+import { state, $, esc, money, user, product, title, empty, field, fixMedia, mutate, notify, refresh } from './api.js';
 import { url, image } from './products.js';
 import { accountMenu, requireLogin } from './auth.js';
 
 export const totals = () => state.data.totals;
 
+export function updateCartCount() {
+  const count = state.cart.reduce((s, x) => s + Number(x.qty || 0), 0);
+  document.querySelectorAll('[data-count]').forEach(n => { n.textContent = count; });
+}
+
 export function summary(isCheckout = false) {
   const t = totals();
   const items = isCheckout ? `<div class="summary-items"><h3>Sản phẩm sẽ mua</h3>${state.cart.map(x => `<div class="summary-item"><strong>${esc(x.name)}</strong><span>Size ${esc(x.size)} · SL ${x.qty} · Đơn giá ${money(x.price)}</span></div>`).join('')}</div>` : '';
-  return `<aside class="summary"><h2>Tóm tắt đơn hàng</h2>${items}<div class="sumline"><span>Tạm tính</span><span>${money(t.sub)}</span></div><div class="sumline"><span>Giảm giá ${state.coupon ? `(${esc(state.coupon)})` : ''}</span><span>−${money(t.discount)}</span></div><div class="sumline"><span>Vận chuyển</span><span>${t.shipping ? money(t.shipping) : 'Miễn phí'}</span></div><form id="coupon-form" class="coupon"><input name="code" placeholder="Mã giảm giá" aria-label="Mã giảm giá" value="${esc(state.coupon)}"><button class="btn small">Áp dụng</button></form><small>Thử SPORT10 hoặc FREESHIP · Dùng một mã/đơn.</small>${state.coupon ? '<button class="link" data-action="remove-coupon">Bỏ mã giảm giá</button>' : ''}<div class="sumline total"><span>Tổng cộng</span><span>${money(t.total)}</span></div>${isCheckout ? '' : '<a class="btn lime" href="checkout.html">Tiến hành đặt hàng<i class="arr" aria-hidden="true"></i></a><a class="btn light" href="products.html">Tiếp tục mua sắm</a>'}<p style="margin-top:15px;font-size:12px">Giá và số lượng được kiểm tra tại lúc xác nhận đơn.</p></aside>`;
+  return `<aside class="summary"><h2>Tóm tắt đơn hàng</h2>${items}<div class="sumline"><span>Tạm tính</span><span>${money(t.sub)}</span></div><div class="sumline"><span>Giảm giá ${state.coupon ? `(${esc(state.coupon)})` : ''}</span><span>−${money(t.discount)}</span></div><div class="sumline"><span>Vận chuyển</span><span>${t.shipping ? money(t.shipping) : 'Miễn phí'}</span></div><form id="coupon-form" class="coupon"><input name="code" placeholder="Mã giảm giá" aria-label="Mã giảm giá" value="${esc(state.coupon)}"><button class="btn small">Áp dụng</button></form><small>Thử SPORT10 hoặc FREESHIP · Dùng một mã/đơn.</small>${state.coupon ? '<button type="button" class="link" data-action="remove-coupon">Bỏ mã giảm giá</button>' : ''}<div class="sumline total"><span>Tổng cộng</span><span>${money(t.total)}</span></div>${isCheckout ? '' : '<a class="btn lime" href="checkout.html">Tiến hành đặt hàng<i class="arr" aria-hidden="true"></i></a><a class="btn light" href="products.html">Tiếp tục mua sắm</a>'}<p style="margin-top:15px;font-size:12px">Giá và số lượng được kiểm tra tại lúc xác nhận đơn.</p></aside>`;
 }
 
 export function updateSummary() {
@@ -16,12 +21,18 @@ export function updateSummary() {
   if (state.page === 'checkout.html') {
     const form = $('#checkout-form');
     if (form) {
+      const nextFingerprint = state.data.cartFingerprint || '';
+      const nextTotal = state.data.totals?.total ?? '';
       const fingerprint = form.elements.expectedCartFingerprint;
       const total = form.elements.expectedTotal;
-      if (fingerprint) fingerprint.value = state.data.cartFingerprint || '';
-      if (total) total.value = state.data.totals?.total ?? '';
+      if (fingerprint) fingerprint.value = nextFingerprint;
+      if (total) total.value = nextTotal;
+      form.dataset.checkoutFingerprint = nextFingerprint;
+      form.dataset.checkoutTotal = String(nextTotal);
       const confirmation = form.querySelector('[data-checkout-confirm]');
       if (confirmation) confirmation.checked = false;
+      const formError = $('#form-error');
+      if (formError) formError.textContent = '';
     }
   }
 }
@@ -29,9 +40,11 @@ export function updateSummary() {
 export function cartPage() {
   return title('Giỏ hàng của bạn', state.cart.length ? 'Một bước gần hơn đến buổi tập tiếp theo.' : '') +
     (state.cart.length
-      ? `<div class="shopping"><div>${state.cart.map((x, i) => {
+      ? `<div class="shopping"><div class="cart-items">${state.cart.map(x => {
           const p = product(x.id) || { id: x.id, productId: x.productId, name: x.name, image: 'assets/icons/product-placeholder.svg' };
-          return `<article class="cart-row"><div class="cart-photo" data-product-id="${esc(p.productId || x.productId || '')}">${image(p)}</div><div><h3><a href="${url(p)}">${esc(p.name)}</a></h3><small>Size / quy cách: ${esc(x.size)}</small><div><div class="quantity"><button data-action="qty" data-index="${i}" data-delta="-1" aria-label="Giảm số lượng" ${x.qty <= 1 ? 'disabled' : ''}>−</button><span>${x.qty}</span><button data-action="qty" data-index="${i}" data-delta="1" aria-label="Tăng số lượng" ${x.qty >= 10 ? 'disabled' : ''}>+</button></div><button class="remove" data-action="remove" data-index="${i}">Xóa</button></div></div><strong class="price">${money(x.price * x.qty)}</strong></article>`;
+          const variantId = esc(x.variantId);
+          const itemLabel = `${esc(p.name)} size ${esc(x.size)}`;
+          return `<article class="cart-row" data-variant-id="${variantId}"><div class="cart-photo" data-product-id="${esc(p.productId || x.productId || '')}">${image(p)}</div><div><h3><a href="${url(p)}">${esc(p.name)}</a></h3><small>Size / quy cách: ${esc(x.size)}</small><div><div class="quantity"><button type="button" data-action="qty" data-variant-id="${variantId}" data-delta="-1" aria-label="Giảm số lượng ${itemLabel}" ${x.qty <= 1 ? 'disabled' : ''}>−</button><span>${x.qty}</span><button type="button" data-action="qty" data-variant-id="${variantId}" data-delta="1" aria-label="Tăng số lượng ${itemLabel}" ${x.qty >= 10 ? 'disabled' : ''}>+</button></div><button type="button" class="remove" data-action="remove" data-variant-id="${variantId}" aria-label="Xóa ${itemLabel}">Xóa</button></div></div><strong class="price">${money(x.price * x.qty)}</strong></article>`;
         }).join('')}</div>${summary()}</div>`
       : empty('Giỏ hàng đang trống', 'Khám phá những trang bị mới cho môn thể thao bạn yêu thích.', 'products.html', 'Khám phá sản phẩm'));
 }
@@ -119,21 +132,119 @@ export function trackMarkup(t) {
   return `<div class="track-head"><span class="status">${esc(orderLabels[t.status] || t.status)}</span><small>Đặt lúc ${new Date(t.createdAt).toLocaleString('vi-VN')}</small></div>${ship ? `<div class="ship-card"><strong>${esc(ship.carrier)}</strong>${ship.trackingNumber ? `<span>Mã vận đơn: <b>${esc(ship.trackingNumber)}</b></span>` : ''}<span>${esc(shipLabels[ship.status] || ship.status)}</span>${ship.estimatedDeliveryAt ? `<span>Dự kiến giao: ${new Date(ship.estimatedDeliveryAt).toLocaleDateString('vi-VN')}</span>` : ''}${ship.deliveredAt ? `<span>Đã giao: ${new Date(ship.deliveredAt).toLocaleDateString('vi-VN')}</span>` : ''}</div>` : '<p class="muted">Cửa hàng chưa bàn giao đơn cho đơn vị vận chuyển.</p>'}<ol class="timeline">${steps}</ol>`;
 }
 
+function resolveCartTarget(b) {
+  const raw = b?.dataset?.variantId;
+  const variantId = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+  if (!Number.isInteger(variantId) || variantId <= 0) return { variantId: null, item: null };
+  const item = state.cart.find(x => Number(x.variantId) === variantId) || null;
+  return { variantId, item };
+}
+
+function readDisplayedQty(b, item) {
+  const row = b?.closest?.('.cart-row');
+  const raw = row?.querySelector?.('.quantity span')?.textContent?.trim();
+  if (raw !== undefined && raw !== '') {
+    const qty = Number(raw);
+    if (Number.isInteger(qty) && qty >= 1) return qty;
+  }
+  return Number(item.qty);
+}
+
+function cartSnapshot(items = state.cart) {
+  return JSON.stringify((items || []).map(x => [Number(x.variantId), Number(x.qty), Number(x.price)]));
+}
+
+async function reloadCartWithNotice(message) {
+  try {
+    await refresh(true);
+  } catch {
+    // Keep the original conflict/missing message if refreshing fails.
+  }
+  notify(message);
+}
+
+async function updateCartLine(b, nextQtyFor) {
+  const { variantId, item } = resolveCartTarget(b);
+  if (!variantId || !item) {
+    await reloadCartWithNotice('Sản phẩm này không còn trong giỏ hàng. Giỏ hàng đã được tải lại.');
+    return;
+  }
+  const expectedQty = readDisplayedQty(b, item);
+  const qty = nextQtyFor(expectedQty);
+  if (!Number.isInteger(qty) || qty < 0) return;
+  try {
+    const result = await mutate('cart', { variantId, qty, mode: 'set', expectedQty });
+    if (state.data === result && state.data.warning) notify(state.data.warning);
+  } catch (err) {
+    if (err.status === 409 || err.code === 'CART_CHANGED') {
+      await reloadCartWithNotice(err.message);
+      return;
+    }
+    throw err;
+  }
+}
+
+function syncCouponView() {
+  updateCartCount();
+  if (state.page === 'cart.html' && $('#main')) {
+    $('#main').innerHTML = fixMedia(cartPage());
+    return;
+  }
+  if (state.page === 'checkout.html') {
+    if (!state.cart.length && $('#main')) {
+      $('#main').innerHTML = fixMedia(checkout());
+      return;
+    }
+    updateSummary();
+    return;
+  }
+  updateSummary();
+}
+
+async function applyCouponCode(code, successMessage) {
+  const prevCart = cartSnapshot();
+  const result = await mutate('coupon', { code }, false);
+  if (state.data !== result) return;
+  const itemsChanged = cartSnapshot() !== prevCart;
+  syncCouponView();
+  if (itemsChanged) {
+    notify(state.page === 'checkout.html'
+      ? 'Giỏ hàng và mã giảm giá đã thay đổi. Vui lòng kiểm tra lại sản phẩm và tích xác nhận.'
+      : 'Giỏ hàng đã thay đổi — danh sách và tổng tiền đã được cập nhật.');
+    return;
+  }
+  if (successMessage) notify(successMessage);
+}
+
 // Xử lý nhấp: đổi số lượng, xóa dòng và bỏ mã giảm giá (chạy trong khối khóa state.busy).
 export const cartClickHandlers = {
-  async qty(b) { const x = state.cart[+b.dataset.index]; if (x) await mutate('cart', { variantId: x.variantId, qty: x.qty + (+b.dataset.delta) }); },
-  async remove(b) { const x = state.cart[+b.dataset.index]; if (x) await mutate('cart', { variantId: x.variantId, qty: 0 }); },
-  async 'remove-coupon'() { await mutate('coupon', { code: '' }, false); updateSummary(); },
+  async qty(b) {
+    const delta = Number(b?.dataset?.delta);
+    if (!Number.isInteger(delta) || delta === 0) return;
+    await updateCartLine(b, expectedQty => {
+      const next = expectedQty + delta;
+      return next >= 1 ? next : -1;
+    });
+  },
+  async remove(b) {
+    await updateCartLine(b, () => 0);
+  },
+  async 'remove-coupon'() {
+    await applyCouponCode('', 'Đã bỏ mã giảm giá');
+  },
 };
 
 // Xử lý gửi form: thêm vào giỏ ở trang chi tiết và áp mã giảm giá.
 export const cartFormHandlers = {
   async 'add-form'(data, { button }) {
-    const p = product(state.params.get('id')), v = p.variants.find(x => x.size === data.size);
+    const p = product(state.params.get('id')), v = p?.variants.find(x => x.size === data.size);
     if (!v) throw Error('Chọn size hợp lệ.');
-    await mutate('cart', { variantId: v.variantId, qty: +data.qty, mode: 'add' }, false);
+    const result = await mutate('cart', { variantId: v.variantId, qty: +data.qty, mode: 'add' }, false);
     if (button?.value === 'buy') location.href = 'cart.html';
-    else { document.querySelectorAll('[data-count]').forEach(n => { n.textContent = state.cart.reduce((s, x) => s + x.qty, 0); }); notify('Đã thêm vào giỏ hàng'); }
+    else if (state.data === result) { updateCartCount(); notify('Đã thêm vào giỏ hàng'); }
   },
-  async 'coupon-form'(data) { await mutate('coupon', { code: data.code.trim().toUpperCase() }, false); updateSummary(); notify('Đã cập nhật mã giảm giá'); },
+  async 'coupon-form'(data) {
+    const code = data.code.trim().toUpperCase();
+    await applyCouponCode(code, code ? 'Đã cập nhật mã giảm giá' : 'Đã bỏ mã giảm giá');
+  },
 };

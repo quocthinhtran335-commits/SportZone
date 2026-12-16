@@ -49,16 +49,81 @@ function merge_guest(array $u): void {
 }
 
 function cart_set(array $d): void {
-    $u=account(false); $id=int_input($d,'variantId',1,2147483647); $qty=int_input($d,'qty',0,10); $add=($d['mode']??'set')==='add';
-    transaction(function()use($u,$id,$qty,$add){
-        if($u) lock_user((int)$u['user_id']);
-        $v=one("SELECT v.*,p.status,c.is_active AS category_active FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id JOIN Categories c ON c.category_id=p.category_id WHERE v.variant_id=?",[$id]);
-        if(!$v) fail('Không tìm thấy sản phẩm.',404);
-        $old=$u?one('SELECT quantity FROM Cart_Items WHERE user_id=? AND variant_id=?',[$u['user_id'],$id]):['quantity'=>$_SESSION['guest_cart'][$id]??0];
-        $n=$add?(int)($old['quantity']??0)+$qty:$qty;
-        if($n>10) fail('Tối đa 10 sản phẩm cho mỗi size.');
-        if($n>0&&(!$v['is_active']||!$v['category_active']||$v['status']!=='ACTIVE'||$n>(int)$v['stock_quantity'])) fail('Sản phẩm không còn bán hoặc không đủ tồn kho.');
-        if($u) { if($n===0) query('DELETE FROM Cart_Items WHERE user_id=? AND variant_id=?',[$u['user_id'],$id]); else query('INSERT INTO Cart_Items (user_id,variant_id,quantity) VALUES (?,?,?) ON DUPLICATE KEY UPDATE quantity=VALUES(quantity)',[$u['user_id'],$id,$n]); }
-        else { if($n===0) unset($_SESSION['guest_cart'][$id]); else $_SESSION['guest_cart'][$id]=$n; }
+    $u = account(false);
+    $id = int_input($d, 'variantId', 1, 2147483647);
+    $mode = $d['mode'] ?? 'set';
+    if (!is_string($mode) || !in_array($mode, ['add', 'set'], true)) {
+        fail('Chế độ cập nhật giỏ hàng không hợp lệ.');
+    }
+    $add = $mode === 'add';
+    $qty = int_input($d, 'qty', $add ? 1 : 0, 10);
+    $expectedQty = null;
+    if (!$add) {
+        if (!array_key_exists('expectedQty', $d) || $d['expectedQty'] === null || $d['expectedQty'] === '') {
+            fail('Thiếu số lượng đối chiếu của sản phẩm trong giỏ. Vui lòng tải lại giỏ hàng.', 409, 'CART_CHANGED');
+        }
+        $expectedQty = int_input($d, 'expectedQty', 1, 10);
+    }
+
+    transaction(function () use ($u, $id, $qty, $add, $expectedQty) {
+        if ($u) lock_user((int)$u['user_id']);
+        if ($u) {
+            $old = one('SELECT quantity FROM Cart_Items WHERE user_id=? AND variant_id=? FOR UPDATE', [$u['user_id'], $id]);
+        } else {
+            $guestCart = $_SESSION['guest_cart'] ?? [];
+            $old = isset($guestCart[$id]) && is_numeric($guestCart[$id]) && (int)$guestCart[$id] > 0
+                ? ['quantity' => (int)$guestCart[$id]]
+                : null;
+        }
+
+        if (!$add) {
+            if (!$old) {
+                fail('Sản phẩm này không còn trong giỏ hàng. Giỏ hàng đã thay đổi.', 409, 'CART_CHANGED');
+            }
+            if ((int)$old['quantity'] !== $expectedQty) {
+                fail('Số lượng sản phẩm trong giỏ đã thay đổi, không thể cập nhật theo số lượng cũ.', 409, 'CART_CHANGED');
+            }
+        }
+
+        $v = one(
+            "SELECT v.*,p.status,c.is_active AS category_active
+             FROM Product_Variants v
+             JOIN Products p ON p.product_id=v.product_id
+             JOIN Categories c ON c.category_id=p.category_id
+             WHERE v.variant_id=?",
+            [$id]
+        );
+        if (!$v) fail('Không tìm thấy sản phẩm.', 404);
+
+        $n = $add ? (int)($old['quantity'] ?? 0) + $qty : $qty;
+        if ($n > 10) fail('Tối đa 10 sản phẩm cho mỗi size.');
+        if ($n > 0 && (!$v['is_active'] || !$v['category_active'] || $v['status'] !== 'ACTIVE' || $n > (int)$v['stock_quantity'])) {
+            fail('Sản phẩm không còn bán hoặc không đủ tồn kho.');
+        }
+
+        if ($u) {
+            if ($add) {
+                query(
+                    'INSERT INTO Cart_Items (user_id,variant_id,quantity) VALUES (?,?,?) ON DUPLICATE KEY UPDATE quantity=VALUES(quantity)',
+                    [$u['user_id'], $id, $n]
+                );
+            } elseif ($n === 0) {
+                $deleted = query('DELETE FROM Cart_Items WHERE user_id=? AND variant_id=? AND quantity=?', [$u['user_id'], $id, $expectedQty]);
+                if ($deleted->rowCount() !== 1) {
+                    fail('Sản phẩm này không còn trong giỏ hàng hoặc đã thay đổi.', 409, 'CART_CHANGED');
+                }
+            } elseif ($n !== $expectedQty) {
+                $updated = query('UPDATE Cart_Items SET quantity=? WHERE user_id=? AND variant_id=? AND quantity=?', [$n, $u['user_id'], $id, $expectedQty]);
+                if ($updated->rowCount() !== 1) {
+                    fail('Số lượng sản phẩm trong giỏ đã thay đổi.', 409, 'CART_CHANGED');
+                }
+            }
+        } else {
+            if (!isset($_SESSION['guest_cart']) || !is_array($_SESSION['guest_cart'])) {
+                $_SESSION['guest_cart'] = [];
+            }
+            if ($n === 0) unset($_SESSION['guest_cart'][$id]);
+            else $_SESSION['guest_cart'][$id] = $n;
+        }
     });
 }
