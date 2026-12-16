@@ -1,5 +1,6 @@
 // Đồng bộ ảnh sản phẩm theo sự kiện WebSocket. Module này giữ một socket cho mỗi tab.
 import { state } from './api.js';
+import { syncProductImages } from './product-image-sync.mjs';
 
 const PLACEHOLDER = 'assets/icons/product-placeholder.svg';
 let socket = null;
@@ -71,24 +72,9 @@ function loadImage(productId, image) {
 }
 
 async function syncImages(ids) {
-  const unique = [...new Set(ids)].filter(id => Number.isSafeInteger(id) && id > 0);
-  if (!unique.length) return;
-  try {
-    const response = await fetch(`../api/index.php?action=product_images&ids=${encodeURIComponent(unique.join(','))}`, {
-      credentials: 'same-origin',
-      cache: 'no-store',
-    });
-    const result = await response.json();
-    if (!response.ok || !result.ok) throw new Error('product image sync failed');
-    const rows = Array.isArray(result.data) ? result.data : Object.values(result.data || {});
-    rows.forEach(row => {
-      const id = Number(row?.productId);
-      if (Number.isSafeInteger(id) && id > 0) loadImage(id, row.image);
-    });
-  } catch (error) {
-    // A missing sync request is recovered by the next reconnect. There is no polling loop.
-    if (typeof console !== 'undefined' && console.debug) console.debug('SportZone realtime image sync', error);
-  }
+  await syncProductImages(ids, rows => {
+    rows.forEach(row => loadImage(Number(row.productId), row.image));
+  });
 }
 
 function scheduleReconnect() {

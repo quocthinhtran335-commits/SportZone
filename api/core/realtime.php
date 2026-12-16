@@ -23,6 +23,10 @@ function product_image_url_is_public(string $url): bool {
 function realtime_publish_product_image(int $productId): void {
     global $config;
     $rt = is_array($config['realtime'] ?? null) ? $config['realtime'] : [];
+    if (isset($rt['publish_handler']) && is_callable($rt['publish_handler'])) {
+        ($rt['publish_handler'])($productId);
+        return;
+    }
     $url = trim((string)($rt['publish_url'] ?? ''));
     $token = (string)($rt['token'] ?? '');
     if ($productId < 1 || $url === '' || $token === '') {

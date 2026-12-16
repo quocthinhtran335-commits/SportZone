@@ -1,6 +1,7 @@
 <?php
 // Chức năng 12 — Danh mục, thương hiệu, sản phẩm (dụng cụ, phụ kiện, giày, quần áo…), biến thể, ảnh.
 // Quy tắc: không xóa sản phẩm/biến thể đã có dữ liệu; ngừng bán bằng trạng thái. Tồn kho chỉ đổi qua Inventory_Movements.
+require_once __DIR__ . '/../core/realtime.php';
 
 const PRODUCT_STATUS = ['ACTIVE', 'HIDDEN', 'DISCONTINUED'];
 const TARGET_GROUPS = ['MEN', 'WOMEN', 'UNISEX', 'KIDS'];

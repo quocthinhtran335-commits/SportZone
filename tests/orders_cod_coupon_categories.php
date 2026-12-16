@@ -261,16 +261,52 @@ try {
     // ═══════════════════════════════════════════════════════════════════════════
     // PHẦN 4: DANH MỤC ĐỘNG Ở CỬA HÀNG
     // ═══════════════════════════════════════════════════════════════════════════
+    $publishedImages = [];
+    $config['realtime']['publish_handler'] = static function (int $productId) use (&$publishedImages): void {
+        $publishedImages[] = $productId;
+    };
     $catAcc = a_category_save(['name' => 'Phụ kiện', 'slug' => 'phu-kien', 'isActive' => true], $admin);
     $catHidden = a_category_save(['name' => 'Danh mục Ẩn', 'slug' => 'danh-muc-an', 'isActive' => false], $admin);
-    a_product_save([
+    $createdProduct = a_product_save([
         'name' => 'Bình nước thể thao',
         'slug' => 'binh-nuoc-the-thao',
         'categoryId' => $catAcc['id'],
         'targetGroup' => 'UNISEX',
         'status' => 'ACTIVE',
         'variants' => [['sku' => 'ACC-BOTTLE-01', 'size' => '750ml', 'price' => 150000, 'stock' => 20]],
+        'images' => [['url' => 'images/ws05-before.jpg', 'primary' => true]],
     ], $admin);
+    $productId = (int)$createdProduct['product']['product_id'];
+    $imageId = (int)$createdProduct['images'][0]['image_id'];
+    $variantId = (int)$createdProduct['variants'][0]['variant_id'];
+    check($publishedImages === [], 'Ảnh sản phẩm mới không phát sự kiện realtime');
+    $imageSave = [
+        'id' => $productId,
+        'name' => 'Bình nước thể thao',
+        'slug' => 'binh-nuoc-the-thao',
+        'categoryId' => $catAcc['id'],
+        'targetGroup' => 'UNISEX',
+        'status' => 'ACTIVE',
+        'variants' => [['id' => $variantId, 'sku' => 'ACC-BOTTLE-01', 'size' => '750ml', 'price' => 150000]],
+        'images' => [['id' => $imageId, 'url' => 'images/ws05-after.jpg', 'primary' => true]],
+    ];
+    a_product_save($imageSave, $admin);
+    check($publishedImages === [$productId], 'Đổi ảnh chính sau commit phát đúng một sự kiện realtime');
+    check(one('SELECT image_url FROM Product_Images WHERE image_id=?', [$imageId])['image_url'] === 'images/ws05-after.jpg', 'Đổi ảnh chính được lưu');
+    a_product_save($imageSave, $admin);
+    check($publishedImages === [$productId], 'Lưu lại ảnh không đổi không phát thêm sự kiện realtime');
+    $rollbackSave = $imageSave;
+    $rollbackSave['images'] = [['id' => $imageId, 'url' => 'images/ws05-rollback.jpg', 'primary' => true]];
+    $rollbackSave['variants'][0]['id'] = 9501;
+    try {
+        a_product_save($rollbackSave, $admin);
+        $rolledBack = false;
+    } catch (ApiError $e) {
+        $rolledBack = true;
+    }
+    check($rolledBack, 'Dữ liệu biến thể sai khiến lưu sản phẩm rollback');
+    check(one('SELECT image_url FROM Product_Images WHERE image_id=?', [$imageId])['image_url'] === 'images/ws05-after.jpg', 'Rollback giữ nguyên ảnh đã lưu trước đó');
+    check($publishedImages === [$productId], 'Rollback không phát sự kiện realtime');
 
     $shopState = state();
     $catSlugs = array_column($shopState['categories'], 'slug');
