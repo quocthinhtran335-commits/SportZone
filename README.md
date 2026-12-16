@@ -3,8 +3,9 @@ SportZone là website bán đồ thể thao (giày, trang phục chạy bộ, b�
 
 Cài đặt trên XAMPP
 Đặt mã nguồn vào C:\xampp\htdocs\SportZone, bật Apache và MySQL trong XAMPP Control Panel. Không chạy bằng Live Server vì trang cần gọi API PHP.
-Tạo cơ sở dữ liệu: mở phpMyAdmin, import tệp database/01_install_new.sql. Tệp này tạo database sports_shop_db gồm 30 bảng, 2 view và dữ liệu mẫu 126 sản phẩm.
+Tạo cơ sở dữ liệu: mở phpMyAdmin, import tệp database/01_install_new.sql. Tệp này tạo database sports_shop_db gồm 31 bảng, 2 view và dữ liệu mẫu 126 sản phẩm.
 Nếu nâng cấp từ database cũ: sao lưu trước, chạy database/02_upgrade_existing.sql, rồi chạy C:\xampp\php\php.exe tools/migrate.php để áp dụng các migration còn lại.
+Nếu đã nâng cấp đến 06: sao lưu rồi chạy C:\xampp\php\php.exe tools/migrate.php để tạo Inventory_Requests trước khi dùng API kho mới. Không dùng --baseline để bỏ qua migration 07.
 Cấu hình: sao chép api/core/config.local.example.php thành api/core/config.local.php rồi điền thông tin kết nối database, email và thanh toán. Tệp này đã bị chặn commit nên không lo lộ thông tin.
 Mở http://localhost/SportZone/ để kiểm tra. Có thể gọi http://localhost/SportZone/api/health.php để xem kết nối database có ổn không.
 Tạo tài khoản quản trị: đăng ký tài khoản thường trên website, lấy link xác thực email trong thư mục storage/mail/ (khi chạy local), sau đó cấp quyền bằng lệnh C:\xampp\php\php.exe tools/account.php admin email@example.com. Đăng nhập quản trị tại http://localhost/SportZone/admin/admin-login.html.
@@ -19,10 +20,10 @@ tools/: công cụ chạy bằng dòng lệnh như cấp quyền admin, sao lưu
 storage/: nơi lưu email gửi đi ở chế độ local và các bản sao lưu database.
 
 Cơ sở dữ liệu
-Database có 30 bảng và 2 view. Các nhóm bảng chính:
+Database có 31 bảng và 2 view. Các nhóm bảng chính:
 Người dùng và bảo mật: Users, User_Addresses, Auth_Tokens, User_Sessions, Api_Rate_Limits.
 Sản phẩm: Categories, Brands, Products, Product_Variants, Product_Images, Cart_Items, Wishlists, Reviews.
-Đơn hàng và giao nhận: Coupons, Orders, Order_Items, Shipments, Order_Tracking, Returns, Inventory_Movements.
+Đơn hàng và giao nhận: Coupons, Orders, Order_Items, Shipments, Order_Tracking, Returns, Inventory_Movements, Inventory_Requests.
 Thanh toán: Payments, QR_Payments, Refunds.
 Hỗ trợ: Chat_Sessions, Chat_Messages, Contact_Messages.
 View v_Product_Catalog tổng hợp giá và tồn kho theo sản phẩm, view v_Daily_Cashflow tổng hợp tiền thu và tiền hoàn theo ngày.
@@ -31,6 +32,21 @@ Thanh toán
 COD: khách đặt hàng, đơn ở trạng thái chờ; quản trị viên xác nhận đã thu tiền sau khi giao hàng.
 VietQR: khách quét mã QR chuyển khoản ngay trên trang thanh toán; quản trị viên đối chiếu sao kê rồi xác nhận trong mục Đối soát.
 PayOS: thanh toán được xác nhận tự động qua webhook, trang thanh toán tự kiểm tra trạng thái mỗi 2 giây.
+
+Đối soát QR PayOS quá hạn (C08)
+---------------------------------
+Chỉ chạy bằng CLI từ thư mục dự án. Chưa bật lịch tự động. Trước khi dùng với cửa hàng, kiểm tra trên MySQL/MariaDB thử nghiệm (cấp quyền tạo/xóa database tạm, bật PDO MySQL, mbstring và proc_open):
+
+```text
+C:\xampp\php\php.exe tests/payos_expiry.php
+C:\xampp\php\php.exe tools/expire-payos.php --dry-run --limit=10
+C:\xampp\php\php.exe tools/expire-payos.php --apply --limit=10
+```
+
+- Bài test dùng PayOS giả. Hai lệnh sau dùng cấu hình DB và PayOS của cửa hàng, cần cURL và khóa PayOS. Cả hai chỉ **GET** thông tin liên kết, không hủy hay tạo liên kết từ xa. Mặc định xem trước, chỉ `--apply` mới ghi vào DB. Một lần chạy xử lý tối đa một lô (mặc định 20, giới hạn 1–100).
+- `paid`: ghi nhận giao dịch khớp đủ tiền. `cancel`: chỉ hủy đơn chờ khi liên kết đã lưu khớp với phản hồi có chữ ký, trạng thái CANCELLED/EXPIRED, chưa thu đồng nào, còn đủ số phải trả và danh sách giao dịch rỗng. Tồn kho, coupon, thanh toán, vận đơn chờ và lịch sử cập nhật trong cùng giao dịch. Tiền đến sau hủy được webhook đưa vào yêu cầu hoàn tiền chờ xử lý, **không tự chuyển tiền**.
+- `skip`: dữ liệu đã thay đổi, không ghi. `review`: kiểm tra ở **Đối soát → Liên kết PayOS cần đối soát**. Liên kết còn mở, trả một phần, nhiều lần thanh toán, mất kết nối, thiếu hoặc sai bằng chứng đều giữ hàng và coupon. Khi áp dụng, lần kiểm tra kế tiếp sớm nhất sau 15 phút tính từ `Payments.updated_at` (UTC). Cần chạy lại lệnh; không có tiến trình nền. Chỉ cấu hình Task Scheduler/cron sau khi đã kiểm thử, kiểm tra bản xem trước và đối chiếu phản hồi thực tế với [API PayOS](https://payos.vn/docs/api/).
+- Mã thoát 0: lô chạy xong (có thể còn `review`); 1: lỗi thực thi/cấu hình; 2: tham số sai. Không cần migration mới cho C08.
 
 Xác thực và bảo mật
 Đăng ký xong phải bấm link xác thực trong email (hiệu lực 24 giờ) mới đăng nhập được. Quên mật khẩu sẽ nhận link đặt lại mật khẩu hiệu lực 60 phút, dùng một lần.
@@ -47,11 +63,14 @@ Chatbot tư vấn sản phẩm dùng Gemini, có giới hạn số lượt hỏi
 Khách theo dõi được trạng thái giao hàng và lịch sử vận chuyển của đơn.
 
 Kiểm thử
-Các script trong thư mục tests/ tự tạo database tạm để kiểm tra rồi tự xóa sau khi chạy (cần MySQL đang bật):
+Các script PHP dưới đây tự tạo database tạm để kiểm tra rồi tự xóa sau khi chạy (cần MySQL đang bật):
 C:\xampp\php\php.exe tests/auth.php
 C:\xampp\php\php.exe tests/chat_history.php
 C:\xampp\php\php.exe tests/config_migration.php
+C:\xampp\php\php.exe tests/inventory_c09.php
 C:\xampp\php\php.exe tests/ops_security.php
+
+Kiểm tra gửi lại phiếu kho trên giao diện (Node.js, không cần MySQL): node --test tests/inventory_c09.test.mjs
 
 Realtime image updates
 ----------------------

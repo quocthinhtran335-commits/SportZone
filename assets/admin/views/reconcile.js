@@ -9,7 +9,7 @@ const payCell = o => html`${payBadge(o.payment_status)}<span class="sub">${METHO
 
 // Mỗi mục kiểm tra: tiêu đề, giải thích, tone, cột bảng.
 const SECTIONS = [
-  { k: 'payos_reconcile', tone: 'bad', title: 'Liên kết PayOS cần đối soát', why: 'PayOS báo mã đơn đã tồn tại nhưng chưa tra cứu hoặc chưa xác minh đủ bằng chứng thanh toán. Kiểm tra trên cổng PayOS trước khi xử lý đơn.',
+  { k: 'payos_reconcile', tone: 'bad', title: 'Liên kết PayOS cần đối soát', why: 'Liên kết đã tồn tại hoặc mã QR đã quá hạn nhưng chưa đủ bằng chứng để xác nhận thanh toán hay hủy đơn. Kiểm tra trên cổng PayOS trước khi xử lý đơn.',
     cols: [{ h: 'Đơn hàng', cell: orderCell }, { h: 'Số tiền', cls: 'num', cell: r => html`<strong>${money(r.final_amount)}</strong>` },
       { h: 'Lý do cần đối soát', cell: r => html`<span class="clip" style="max-width:300px" title="${r.failure_reason || ''}">${r.failure_reason || '—'}</span>` },
       { h: 'Thanh toán', cell: payCell }, { h: '', cls: 'num', cell: openBtn }] },

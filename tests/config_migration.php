@@ -68,40 +68,42 @@ try {
     check(true, 'config_assert_valid passes in local env');
 
     // 3. Valid production configuration
+    // Presence-only fixtures. This test never connects to the example services.
+    $fixture = '<synthetic-test-fixture-not-a-credential>';
     $validProd = [
         'app_env' => 'production',
-        'app_url' => 'https://shop.sportzone.vn',
-        'db_password' => 'StrongDbPass!2026',
+        'app_url' => 'https://shop.example.com',
+        'db_password' => $fixture,
         'mail' => [
             'driver' => 'smtp',
             'host' => 'smtp.example.com',
             'port' => 587,
-            'username' => 'mailer@sportzone.vn',
-            'password' => 'SmtpSecret!2026',
+            'username' => 'mailer@example.com',
+            'password' => $fixture,
             'encryption' => 'tls',
-            'from' => 'no-reply@sportzone.vn',
+            'from' => 'no-reply@example.com',
             'from_name' => 'SportZone',
         ],
         'vietqr' => [
             'enabled' => true,
             'provider' => 'payos',
-            'bank_id' => '970422',
-            'bank_name' => 'MB Bank',
-            'account_no' => '0123456789',
-            'account_name' => 'CONG TY SPORTZONE',
+            'bank_id' => $fixture,
+            'bank_name' => $fixture,
+            'account_no' => $fixture,
+            'account_name' => $fixture,
         ],
         'payos' => [
-            'client_id' => 'payos-client-id',
-            'api_key' => 'payos-api-key',
-            'checksum_key' => 'payos-checksum-key',
-            'return_url' => 'https://shop.sportzone.vn/user/payment.php',
+            'client_id' => $fixture,
+            'api_key' => $fixture,
+            'checksum_key' => $fixture,
+            'return_url' => 'https://shop.example.com/user/payment.php',
         ],
         'vnpay' => [
             'enabled' => true,
-            'tmn_code' => 'SZPROD01',
-            'hash_secret' => 'VnpayProdSecretKey',
-            'payment_url' => 'https://pay.vnpay.vn/vpcpay.html',
-            'return_url' => 'https://shop.sportzone.vn/user/vnpay-return.php',
+            'tmn_code' => $fixture,
+            'hash_secret' => $fixture,
+            'payment_url' => 'https://gateway.example.com/pay',
+            'return_url' => 'https://shop.example.com/user/vnpay-return.php',
         ],
     ];
 
@@ -191,14 +193,20 @@ try {
             '04_email_verification_sessions.sql',
             '05_wishlist.sql',
             '06_migrations_and_ops.sql',
+            '07_inventory_requests.sql',
         ],
-        'migrate_discover finds numbered upgrade SQL files 03..06'
+        'migrate_discover finds numbered upgrade SQL files 03..07'
     );
+
+    // So sánh cài mới với nâng cấp DB có dữ liệu nhưng chưa có bảng yêu cầu C09.
+    $requestSchema = one('SHOW CREATE TABLE Inventory_Requests')['Create Table'];
+    query('DROP TABLE Inventory_Requests');
 
     // First run applies all discovered migrations
     $run1 = migrate_run(['mode' => 'apply']);
-    check($run1['applied'] === $expectedVersions, 'first migrate_run applies all 4 migrations');
+    check($run1['applied'] === $expectedVersions, 'first migrate_run applies all discovered migrations');
     check($run1['skipped'] === [], 'first migrate_run skips none');
+    check(one('SHOW CREATE TABLE Inventory_Requests')['Create Table'] === $requestSchema, 'migration 07 matches the fresh-install Inventory_Requests schema');
 
     $recordedRows = query('SELECT version, checksum FROM schema_migrations ORDER BY version ASC')->fetchAll();
     check(array_column($recordedRows, 'version') === $expectedVersions, 'schema_migrations recorded all versions');

@@ -7,6 +7,7 @@ declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 
 require_once __DIR__ . '/../api/core/bootstrap.php';
+require_once __DIR__ . '/../api/core/realtime.php';
 
 // ── Chế độ worker cho bài kiểm thử tranh chấp coupon đồng thời 2 tiến trình ─
 if (($argv[1] ?? '') === '--coupon-worker') {
@@ -334,8 +335,8 @@ try {
         (9603,9501,'SKU-T234-100K-A','42','DEFAULT',100000,10,1),
         (9604,9501,'SKU-T234-100K-B','43','DEFAULT',100000,10,1),
         (9605,9501,'SKU-T234-1D','44','DEFAULT',1,10,1),
-        (9606,9501,'SKU-T234-500K-A','42','DEFAULT',500000,10,1),
-        (9607,9501,'SKU-T234-500K-B','43','DEFAULT',500000,10,1)");
+        (9606,9501,'SKU-T234-500K-A','42','C07',500000,10,1),
+        (9607,9501,'SKU-T234-500K-B','43','C07',500000,10,1)");
     query("INSERT INTO Coupons (coupon_id,code,discount_type,discount_value,min_order_value,usage_limit,per_user_limit,starts_at,expiry_date,is_active) VALUES
         (9603,'FIX200K','FIXED',200000,0,5,5,DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 DAY),DATE_ADD(UTC_TIMESTAMP(),INTERVAL 7 DAY),1),
         (9604,'C07ONE','FIXED',50000,0,1,1,DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 DAY),DATE_ADD(UTC_TIMESTAMP(),INTERVAL 7 DAY),1)");
@@ -392,7 +393,7 @@ try {
         'expectedCartFingerprint' => $c07BeforeFingerprint,
         'expectedTotal' => $c07BeforeTotals['total'],
     ], $cust2), 409, 'CART_CHANGED', 'C07: đổi size cùng giá buộc xác nhận lại');
-    check((int)one('SELECT COUNT(*) n FROM Orders WHERE checkout_key=?', [$c07Key]) === 0, 'C07: mismatch không tạo đơn');
+    check((int)one('SELECT COUNT(*) n FROM Orders WHERE checkout_key=?', [$c07Key])['n'] === 0, 'C07: mismatch không tạo đơn');
     check((int)one('SELECT stock_quantity FROM Product_Variants WHERE variant_id=9607')['stock_quantity'] === $c07StockBefore, 'C07: mismatch không trừ tồn size 43');
     check((int)one("SELECT COUNT(*) n FROM Coupon_Usage WHERE coupon_id=9604 AND status IN ('RESERVED','USED')")['n'] === 0, 'C07: mismatch không giữ coupon');
 

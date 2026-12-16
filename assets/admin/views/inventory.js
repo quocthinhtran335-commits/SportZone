@@ -1,4 +1,4 @@
-// Chức năng 19 — Số lượng hàng còn lại. Mọi thay đổi tồn kho đều ghi sổ kho (Inventory_Movements) ở máy chủ.
+// Chức năng 19 — Số lượng hàng còn lại. Máy chủ chỉ ghi biến động nếu số lượng trên sổ kho thay đổi.
 import { api, html, raw, mount, $, openDialog, toast, money, num, dt, table, pager, tabs, field, textarea, select, catOptions, meta, thumb, badge, debounce, uid } from '../core.js';
 
 const FILTERS = [['', 'Tất cả'], ['out', 'Hết hàng'], ['low', 'Sắp hết'], ['ok', 'Còn đủ'], ['inactive', 'Ngừng bán'], ['mismatch', 'Lệch sổ kho']];
@@ -51,7 +51,8 @@ export default {
     function label(r) { return r.product_name + ' · ' + r.size + (r.color !== 'DEFAULT' ? ' / ' + r.color : ''); }
 
     function stockDialog(r, mode) {
-      const key = uid(), receipt = mode === 'receipt';
+      // Một khóa cho mỗi nội dung trong hộp thoại. Mở phiếu mới luôn có khóa mới.
+      const keys = new Map(), receipt = mode === 'receipt';
       openDialog({
         title: (receipt ? 'Nhập kho' : 'Kiểm kê') + ' · ' + label(r), size: 'sm', submit: receipt ? 'Nhập kho' : 'Lưu kiểm kê',
         body: html`<div class="stack"><div class="notice">Tồn hiện tại: <strong>${num(r.stock_quantity)}</strong>${r.ledger !== r.stock_quantity ? html` · <strong>Sổ kho đang ghi ${num(r.ledger)}</strong> (lệch). Kiểm kê sẽ đồng bộ lại.` : ''}</div>
@@ -63,8 +64,20 @@ export default {
           q.addEventListener('input', () => { const v = Number(q.value); out.textContent = q.value === '' ? '' : receipt ? 'Sau khi nhập: ' + num(r.stock_quantity + v) : 'Chênh lệch: ' + (v - r.stock_quantity > 0 ? '+' : '') + num(v - r.stock_quantity); });
         },
         onSubmit: async (f, v) => {
-          const res = await api.post('stock_adjust', { variantId: r.variant_id, mode, quantity: Number(v.quantity), note: v.note || null, key });
-          toast(res.duplicate ? 'Yêu cầu này đã được ghi nhận trước đó.' : receipt ? 'Đã nhập kho. Tồn mới: ' + num(res.stock) : 'Đã lưu kiểm kê. Tồn mới: ' + num(res.stock));
+          const payload = { variantId: r.variant_id, mode, quantity: Number(v.quantity), note: v.note?.trim() || null };
+          const signature = JSON.stringify(payload);
+          if (!keys.has(signature)) keys.set(signature, uid());
+          let res;
+          try {
+            res = await api.post('stock_adjust', { ...payload, key: keys.get(signature) });
+          } catch (e) {
+            if (e.status === 0 || e.status >= 500) {
+              throw new Error('Chưa xác nhận được kết quả. Giữ nguyên nội dung và gửi lại ngay trong cửa sổ này để tránh ghi hai lần.');
+            }
+            throw e;
+          }
+          toast(res.duplicate ? 'Yêu cầu đã được ghi nhận trước đó. Tồn hiện tại: ' + num(res.stock)
+            : (receipt ? 'Đã nhập kho. Tồn mới: ' : 'Đã lưu kiểm kê. Tồn mới: ') + num(res.stock));
           await load(); refreshBadges();
         },
       });

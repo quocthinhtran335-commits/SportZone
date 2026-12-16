@@ -82,7 +82,7 @@ function payos_mark_paid_in_tx(array $o, array $p, string $ref, string $date, st
 
 function payos_flag_reconciliation_in_tx(array $order, array $payment, array $qr, string $detail): void {
     $reason = mb_substr('PayOS cần đối soát: ' . $detail, 0, 500, 'UTF-8');
-    query('UPDATE Payments SET failure_reason=? WHERE payment_id=?', [$reason, $payment['payment_id']]);
+    query('UPDATE Payments SET failure_reason=?,updated_at=UTC_TIMESTAMP() WHERE payment_id=?', [$reason, $payment['payment_id']]);
     if (($payment['failure_reason'] ?? '') !== $reason) {
         query('INSERT INTO Order_Tracking (order_id,status_update,note) VALUES (?,?,?)', [
             $order['order_id'], $order['order_status'], $reason,
@@ -97,6 +97,73 @@ function payos_fetch_lookup(array $qr): array {
     } catch (Throwable $e) {
         return ['ok' => false, 'error' => $e->getMessage()];
     }
+}
+
+// GET /v2/payment-requests/{id}: chữ ký bao gồm cả danh sách transactions.
+// Theo PayOS PHP SDK CryptoProvider::createSignatureFromObj: sắp xếp khóa của
+// từng phần tử, không đổi thứ tự giao dịch. Không nới kiểm tra scalar của webhook.
+function payos_verify_lookup(array $lookup): bool {
+    $data = $lookup['data'] ?? null;
+    if (($lookup['code'] ?? null) !== '00' || !is_array($data) || !is_array($data['transactions'] ?? null)) return false;
+    $transactions = [];
+    foreach ($data['transactions'] as $index => $tx) {
+        if ($index !== count($transactions) || !is_array($tx)) return false;
+        ksort($tx, SORT_STRING);
+        $transactions[] = $tx;
+    }
+    $data['transactions'] = json_encode($transactions, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return $data['transactions'] !== false && payos_verify($data, $lookup['signature'] ?? null);
+}
+
+function payos_matches_transfer(array $tx, array $qr, int $expectedAmount): bool {
+    $ref = $tx['reference'] ?? null;
+    $date = $tx['transactionDateTime'] ?? null;
+    $description = $tx['description'] ?? null;
+    if (($tx['accountNumber'] ?? '') !== $qr['account_no'] || qr_amount($tx['amount'] ?? null) !== $expectedAmount
+        || (isset($tx['currency']) && $tx['currency'] !== 'VND')
+        || !is_string($ref) || !preg_match('/^[A-Za-z0-9._\/-]{1,120}$/D', $ref)
+        || !is_string($description) || $qr['description'] === '' || stripos($description, $qr['description']) === false
+        || !is_string($date) || !preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/D', $date)) return false;
+    $parsed = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $date, new DateTimeZone('Asia/Ho_Chi_Minh'));
+    return $parsed && $parsed->format('Y-m-d H:i:s') === $date;
+}
+
+// Chỉ CLI xử lý quá hạn mới có nhánh hủy. Luồng phục hồi liên kết (231)
+// không được suy ra quyền hủy từ việc khách mở lại trang thanh toán.
+function payos_expiry_decision(array $order, array $payment, array $qr, array $fetched): array {
+    if (empty($fetched['ok'])) return ['review', 'Không tra cứu được PayOS.'];
+    $lookup = $fetched['lookup'];
+    if (!payos_verify_lookup($lookup)) return ['review', 'Thiếu dữ liệu hoặc chữ ký tra cứu không hợp lệ.'];
+    $d = $lookup['data'];
+    $id = $d['id'] ?? $d['paymentLinkId'] ?? null;
+    $amount = qr_amount($payment['amount']);
+    if (!is_string($id) || !preg_match('/^[a-zA-Z0-9-]{16,100}$/D', $id)
+        || (isset($d['paymentLinkId']) && $d['paymentLinkId'] !== $id)
+        || ($qr['payment_link_id'] !== null && $qr['payment_link_id'] !== $id)
+        || qr_amount($d['orderCode'] ?? null) !== (int)$qr['provider_order_code']
+        || !$amount || $amount !== qr_amount($order['final_amount']) || $amount !== qr_amount($d['amount'] ?? null)
+        || (isset($d['currency']) && $d['currency'] !== 'VND')
+        || (isset($d['bin']) && $d['bin'] !== $qr['bank_id'])
+        || (isset($d['accountNumber']) && $d['accountNumber'] !== $qr['account_no'])) {
+        return ['review', 'Sai liên kết, mã đơn, tài khoản hoặc số tiền.'];
+    }
+
+    $status = $d['status'] ?? null;
+    $paid = qr_amount($d['amountPaid'] ?? null);
+    $remaining = qr_amount($d['amountRemaining'] ?? null);
+    if (in_array($status, ['CANCELLED', 'EXPIRED'], true) && $qr['payment_link_id'] === $id
+        && $paid === 0 && $remaining === $amount && $d['transactions'] === []) {
+        return ['cancel', 'PayOS xác nhận liên kết đã đóng và chưa thu tiền.'];
+    }
+    if ($status === 'PAID' && $paid === $amount && $remaining === 0 && count($d['transactions']) === 1
+        && payos_matches_transfer($d['transactions'][0], $qr, $amount)) {
+        $ref = 'payos:' . $d['transactions'][0]['reference'];
+        if (!one("SELECT payment_id FROM Payments WHERE payment_method='BANK_TRANSFER' AND transaction_id=?", [$ref])
+            && !one('SELECT payment_id FROM QR_Payments WHERE payment_link_id=? AND payment_id<>?', [$id, $payment['payment_id']])) {
+            return ['paid', 'Đã xác minh giao dịch thu đủ tiền.'];
+        }
+    }
+    return ['review', 'Liên kết chưa đóng hoặc bằng chứng thu tiền chưa khớp.'];
 }
 
 function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array $fetched): ?string {
@@ -143,17 +210,8 @@ function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array
         $verifiedTx = null;
         $hasDuplicateTx = false;
         foreach ($d['transactions'] as $tx) {
-            if (!is_array($tx)) continue;
-            if (($tx['accountNumber'] ?? '') !== $qr['account_no']) continue;
-            if (qr_amount($tx['amount'] ?? null) !== $expectedAmount) continue;
-            $ref = $tx['reference'] ?? null;
-            if (!is_string($ref) || !preg_match('/^[A-Za-z0-9._\/-]{1,120}$/D', $ref)) continue;
-            $txDate = $tx['transactionDateTime'] ?? null;
-            if (!is_string($txDate)) continue;
-            $parsedDate = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $txDate, new DateTimeZone('Asia/Ho_Chi_Minh'));
-            if (!$parsedDate || $parsedDate->format('Y-m-d H:i:s') !== $txDate) continue;
-            $desc = $tx['description'] ?? null;
-            if (!is_string($desc) || stripos($desc, $qr['description']) === false) continue;
+            if (!is_array($tx) || !payos_matches_transfer($tx, $qr, $expectedAmount)) continue;
+            $ref = $tx['reference'];
             if (one("SELECT payment_id FROM Payments WHERE payment_method='BANK_TRANSFER' AND transaction_id=? AND payment_id<>?", ['payos:' . $ref, $payment['payment_id']])) {
                 $hasDuplicateTx = true;
                 continue;

@@ -1,5 +1,5 @@
 <?php
-// Chức năng 19 — Số lượng hàng còn lại. Mọi thay đổi tồn kho đi kèm một dòng Inventory_Movements
+// Chức năng 19 — Số lượng hàng còn lại. Chỉ thay đổi số lượng trên sổ mới thêm Inventory_Movements
 // trong cùng transaction (quy tắc backend mục A.7). Không sửa stock_quantity trực tiếp ở nơi khác.
 
 function ledger_sql(): string {
@@ -52,6 +52,40 @@ function a_inventory_history(): array {
     ];
 }
 
+// Gọi trong tx sau khi khóa biến thể. Chỉ khóa chính mới quyết định ai được ghi;
+// nếu giao dịch thất bại, yêu cầu cũng bị hủy để lần gửi lại có thể thực hiện.
+function stock_request_replayed(string $key, int $actor, int $id, string $mode, int $qty, ?string $note): bool {
+    $legacy = one('SELECT variant_id,created_by,movement_type,quantity_change,note
+        FROM Inventory_Movements WHERE event_key=?
+        AND NOT EXISTS (SELECT 1 FROM Inventory_Requests WHERE request_key=?)', ['adm-' . $key, $key]);
+    if ($legacy) {
+        // Bút toán cũ không lưu số đếm gốc. Với phiếu nhập, ghi chú mặc định
+        // cũng không phân biệt được bỏ trống hay tự nhập đúng chuỗi “Nhập kho”.
+        if ($legacy['movement_type'] === 'RECEIPT' && $mode === 'receipt'
+            && (int)$legacy['created_by'] === $actor && (int)$legacy['variant_id'] === $id
+            && (int)$legacy['quantity_change'] === $qty && $note !== null
+            && $note !== 'Nhập kho' && $legacy['note'] === $note) return true;
+        fail('Mã yêu cầu đã có trong sổ kho cũ. Hãy kiểm tra lịch sử trước khi thao tác lại.', 409, 'STOCK_LEGACY_KEY');
+    }
+
+    try {
+        query('INSERT INTO Inventory_Requests (request_key,actor_user_id,variant_id,mode,quantity,note) VALUES (?,?,?,?,?,?)',
+            [$key, $actor, $id, $mode, $qty, $note]);
+        return false;
+    } catch (PDOException $e) {
+        if ((int)($e->errorInfo[1] ?? 0) !== 1062) throw $e;
+    }
+
+    // Đọc bản đã commit sau khi chờ khóa UNIQUE, không dùng snapshot cũ.
+    $saved = one('SELECT actor_user_id,variant_id,mode,quantity,note,processed_at FROM Inventory_Requests WHERE request_key=? FOR UPDATE', [$key]);
+    if (!$saved || $saved['processed_at'] === null || (int)$saved['actor_user_id'] !== $actor
+        || (int)$saved['variant_id'] !== $id || $saved['mode'] !== $mode
+        || (int)$saved['quantity'] !== $qty || $saved['note'] !== $note) {
+        fail('Mã yêu cầu đã được sử dụng cho thao tác khác. Hãy kiểm tra lịch sử kho.', 409, 'STOCK_KEY_CONFLICT');
+    }
+    return true;
+}
+
 function a_stock_adjust(array $d, array $admin): array {
     if (($admin['role'] ?? '') !== 'ADMIN') fail('Chỉ quản trị viên được điều chỉnh kho.', 403);
     $id = num_in($d, 'variantId', 1, 2147483647, 'Biến thể');
@@ -60,12 +94,14 @@ function a_stock_adjust(array $d, array $admin): array {
     if (!preg_match('/^[A-Za-z0-9_-]+$/', $key)) fail('Mã yêu cầu không hợp lệ.');
     $note = $mode === 'count' ? str_in($d, 'note', 500, 3, 'Lý do điều chỉnh') : str_opt($d, 'note', 500, 'Ghi chú');
     $qty = $mode === 'receipt' ? num_in($d, 'quantity', 1, 1000000, 'Số lượng nhập') : num_in($d, 'quantity', 0, 1000000, 'Số lượng thực tế');
-    $res = tx(function () use ($id, $mode, $key, $note, $qty, $admin) {
+    return tx(function () use ($id, $mode, $key, $note, $qty, $admin) {
         $v = one('SELECT variant_id,stock_quantity FROM Product_Variants WHERE variant_id=? FOR UPDATE', [$id]);
         if (!$v) fail('Không tìm thấy biến thể.', 404);
-        if (one('SELECT movement_id FROM Inventory_Movements WHERE event_key=?', ['adm-' . $key]))
-            return ['variantId' => $id, 'stock' => (int)$v['stock_quantity'], 'duplicate' => true];
         $stock = (int)$v['stock_quantity'];
+        if (stock_request_replayed($key, (int)$admin['user_id'], $id, $mode, $qty, $note)) {
+            // Sau lần ghi đầu có thể đã bán hoặc nhập thêm. Luôn trả về tồn hiện tại.
+            return ['variantId' => $id, 'stock' => $stock, 'duplicate' => true];
+        }
         // Kiểm kê: số thực tế là sự thật. Dòng điều chỉnh tính theo SỔ KHO (tổng movement) để sau khi lưu,
         // cả stock_quantity lẫn sổ kho cùng bằng số thực tế — kể cả khi trước đó hai số này đang lệch nhau.
         $ledger = (int)one('SELECT COALESCE(SUM(quantity_change),0) AS s FROM Inventory_Movements WHERE variant_id=?', [$id])['s'];
@@ -74,31 +110,26 @@ function a_stock_adjust(array $d, array $admin): array {
         if ($mode === 'count' && $new === $stock && $delta === 0) fail('Số lượng thực tế trùng với tồn hiện tại, không cần điều chỉnh.');
         if ($new < 0) fail('Tồn kho không được âm.');
         query('UPDATE Product_Variants SET stock_quantity=? WHERE variant_id=?', [$new, $id]);
-        if ($delta === 0) {
-            audit_log($admin, 'stock_adjust', 'variant', (string)$id, 'Đồng bộ tồn kho biến thể #' . $id . ' (' . $stock . ' -> ' . $new . ')', [
-                'variant_id' => $id,
-                'mode' => $mode,
-                'old_stock' => $stock,
-                'new_stock' => $new,
-                'delta' => 0,
-                'synced' => true,
-                'note' => $note,
-            ]);
-            return ['variantId' => $id, 'stock' => $new, 'delta' => 0, 'synced' => true, 'duplicate' => false]; // sổ đã đúng, chỉ đồng bộ tồn
+        $synced = $mode === 'count' && $ledger !== $stock;
+        $action = $mode === 'receipt' ? 'Nhập kho' : 'Kiểm kê';
+        if ($delta !== 0) {
+            if ($synced) $note .= ' [đồng bộ: sổ kho ' . $ledger . ', tồn trước đó ' . $stock . ']';
+            query('INSERT INTO Inventory_Movements (variant_id,movement_type,quantity_change,event_key,note,created_by) VALUES (?,?,?,?,?,?)',
+                [$id, $mode === 'receipt' ? 'RECEIPT' : 'ADJUSTMENT', $delta, 'adm-' . $key, mb_substr($note ?? 'Nhập kho', 0, 500, 'UTF-8'), $admin['user_id']]);
+        } else {
+            $action = 'Đồng bộ tồn kho';
         }
-        if ($mode === 'count' && $ledger !== $stock) $note .= ' [đồng bộ: sổ kho ' . $ledger . ', tồn trước đó ' . $stock . ']';
-        query('INSERT INTO Inventory_Movements (variant_id,movement_type,quantity_change,event_key,note,created_by) VALUES (?,?,?,?,?,?)',
-            [$id, $mode === 'receipt' ? 'RECEIPT' : 'ADJUSTMENT', $delta, 'adm-' . $key, mb_substr($note ?? ($mode === 'receipt' ? 'Nhập kho' : ''), 0, 500, 'UTF-8'), $admin['user_id']]);
-        audit_log($admin, 'stock_adjust', 'variant', (string)$id, ($mode === 'receipt' ? 'Nhập kho' : 'Kiểm kê') . ' biến thể #' . $id . ' (' . $stock . ' -> ' . $new . ')', [
+        query('UPDATE Inventory_Requests SET result_stock=?,result_delta=?,result_synced=?,processed_at=UTC_TIMESTAMP() WHERE request_key=?',
+            [$new, $delta, (int)$synced, $key]);
+        audit_log($admin, 'stock_adjust', 'variant', (string)$id, $action . ' biến thể #' . $id . ' (' . $stock . ' -> ' . $new . ')', [
             'variant_id' => $id,
             'mode' => $mode,
             'old_stock' => $stock,
             'new_stock' => $new,
             'delta' => $delta,
-            'synced' => $mode === 'count' && $ledger !== $stock,
+            'synced' => $synced,
             'note' => $note,
         ]);
-        return ['variantId' => $id, 'stock' => $new, 'delta' => $delta, 'synced' => $mode === 'count' && $ledger !== $stock, 'duplicate' => false];
+        return ['variantId' => $id, 'stock' => $new, 'delta' => $delta, 'synced' => $synced, 'duplicate' => false];
     });
-    return $res;
 }

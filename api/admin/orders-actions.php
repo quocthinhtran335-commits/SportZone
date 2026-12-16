@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../core/order-cancellation.php';
 // Xử lý thay đổi trạng thái đơn hàng, xác thực thanh toán, hoàn tiền, vận chuyển, hủy đơn & hoàn kho.
 // Quy tắc khóa dòng thống nhất: Orders → Payments → Shipments → Order_Items → Product_Variants → Coupons.
 // Mọi thay đổi trạng thái đều ghi Order_Tracking trong cùng transaction.
@@ -35,14 +36,8 @@ function eff_pay(array $pays): ?array {
 function cancel_in_tx(array $o, array $pays, string $reason, string $refundMethod, array $admin, string $trackNote): void {
     require_admin_actor($admin, 'Chỉ quản trị viên được hủy đơn, hoàn kho và tạo hoàn tiền.');
     $oid = (int)$o['order_id'];
-    $items = query('SELECT * FROM Order_Items WHERE order_id=? ORDER BY variant_id FOR UPDATE', [$oid])->fetchAll();
-    foreach ($items as $i) {
-        query('UPDATE Product_Variants SET stock_quantity=stock_quantity+? WHERE variant_id=?', [$i['quantity'], $i['variant_id']]);
-        query("INSERT INTO Inventory_Movements (variant_id,order_item_id,movement_type,quantity_change,event_key,note,created_by) VALUES (?,?,'CANCEL',?,?,?,?)",
-            [$i['variant_id'], $i['order_item_id'], $i['quantity'], 'cancel-' . $i['order_item_id'], 'Hủy đơn ' . $o['order_code'], $admin['user_id']]);
-    }
-    if ($o['coupon_id']) query('SELECT coupon_id FROM Coupons WHERE coupon_id=? FOR UPDATE', [$o['coupon_id']]);
-    query("UPDATE Coupon_Usage SET status='RELEASED' WHERE order_id=?", [$oid]);
+    $resources = lock_cancel_resources_in_tx($o);
+    restore_cancel_resources_in_tx($o, $resources, (int)$admin['user_id']);
     query("UPDATE Payments SET payment_status='CANCELLED' WHERE order_id=? AND payment_status='PENDING'", [$oid]);
     $refundNote = '';
     foreach ($pays as $p) {

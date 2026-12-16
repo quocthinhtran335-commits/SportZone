@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../core/order-cancellation.php';
 // Danh sách đơn, theo dõi đơn, lý do trả hàng và thao tác đơn của khách.
 
 function order_track(string $code,array $u): array {
@@ -75,16 +76,8 @@ function change_order(array $d,array $u): void {
             if($ship && $ship['shipping_status']==='PENDING') {
                 query("UPDATE Shipments SET shipping_status='CANCELLED' WHERE shipment_id=?",[$ship['shipment_id']]);
             }
-            $items=query('SELECT * FROM Order_Items WHERE order_id=? ORDER BY variant_id FOR UPDATE',[$o['order_id']])->fetchAll();
-            foreach($items as $i) {
-                query('SELECT variant_id FROM Product_Variants WHERE variant_id=? FOR UPDATE',[$i['variant_id']]);
-                if(!one('SELECT movement_id FROM Inventory_Movements WHERE event_key=?',['cancel-'.$i['order_item_id']])) {
-                    query('UPDATE Product_Variants SET stock_quantity=stock_quantity+? WHERE variant_id=?',[$i['quantity'],$i['variant_id']]);
-                    query("INSERT INTO Inventory_Movements (variant_id,order_item_id,movement_type,quantity_change,event_key,created_by) VALUES (?,?,'CANCEL',?,?,?)",[$i['variant_id'],$i['order_item_id'],$i['quantity'],'cancel-'.$i['order_item_id'],$u['user_id']]);
-                }
-            }
-            if($o['coupon_id']) query('SELECT coupon_id FROM Coupons WHERE coupon_id=? FOR UPDATE',[$o['coupon_id']]);
-            query("UPDATE Coupon_Usage SET status='RELEASED' WHERE order_id=? AND status IN ('RESERVED','USED')",[$o['order_id']]);
+            $resources=lock_cancel_resources_in_tx($o);
+            restore_cancel_resources_in_tx($o,$resources,(int)$u['user_id']);
             query("UPDATE Payments SET payment_status='CANCELLED' WHERE order_id=? AND payment_status='PENDING'",[$o['order_id']]);
             query('UPDATE Orders SET cancelled_at=UTC_TIMESTAMP(),cancel_reason=? WHERE order_id=?',['Hủy theo yêu cầu',$o['order_id']]);
             $status='CANCELLED';

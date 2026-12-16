@@ -190,7 +190,7 @@ function recon_base(): string {
 function recon_conditions(): array {
     $refundCommitted = "(SELECT COALESCE(SUM(r.amount),0) FROM Refunds r WHERE r.payment_id=p.payment_id AND r.status IN ('PENDING','SUCCESS'))";
     return [
-        'payos_reconcile' => ["EXISTS (SELECT 1 FROM QR_Payments q WHERE q.payment_id=p.payment_id AND q.provider='PAYOS' AND q.payment_link_id IS NULL) AND p.payment_status='PENDING' AND o.order_status NOT IN ('CANCELLED','RETURNED') AND p.failure_reason LIKE 'PayOS cần đối soát:%'", 'o.created_at ASC'],
+        'payos_reconcile' => ["EXISTS (SELECT 1 FROM QR_Payments q WHERE q.payment_id=p.payment_id AND q.provider='PAYOS') AND p.payment_status='PENDING' AND o.order_status NOT IN ('CANCELLED','RETURNED') AND p.failure_reason LIKE 'PayOS cần đối soát:%'", 'o.created_at ASC'],
         'cod_uncollected' => ["o.order_status='DELIVERED' AND p.payment_method='COD' AND p.payment_status<>'SUCCESS'", 'o.delivered_at ASC'],
         'bank_waiting' => ["p.payment_method<>'COD' AND p.payment_status IN ('PENDING','FAILED') AND o.order_status NOT IN ('CANCELLED','RETURNED')", 'o.created_at ASC'],
         'amount_mismatch' => ["p.payment_status IN ('SUCCESS','PENDING') AND p.amount<>o.final_amount", 'o.order_id DESC'],
