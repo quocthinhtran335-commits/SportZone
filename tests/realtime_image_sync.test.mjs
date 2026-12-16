@@ -77,3 +77,76 @@ test('retries transient failures per group and does not retry bad requests', asy
   assert.equal(attempts.get(Array.from({ length: 50 }, (_, i) => i + 1).join(',')), 2);
   assert.equal(attempts.get('51'), 1);
 });
+
+test('retries only current IDs after a 500 or thrown error', async () => {
+  const currentVersion = new Map([[1, 1], [2, 1]]);
+  const snapshot = new Map([[1, 1], [2, 1]]);
+  const requested = [];
+  let attempt = 0;
+
+  await syncProductImages(
+    [1, 2],
+    () => {},
+    async url => {
+      requested.push(new URL(url, 'http://localhost').searchParams.get('ids'));
+      attempt += 1;
+      if (attempt === 1) {
+        currentVersion.set(1, 2); // ID 1 is superseded before retry.
+        return response([], 500);
+      }
+      return response([{ productId: 2, image: 'images/2.jpg' }]);
+    },
+    {
+      versions: snapshot,
+      isCurrent: (id, ver) => currentVersion.get(id) === ver,
+    },
+  );
+
+  assert.deepEqual(requested, ['1,2', '2']);
+});
+
+test('skips retry completely when all IDs in a chunk become stale', async () => {
+  const currentVersion = new Map([[1, 1]]);
+  const snapshot = new Map([[1, 1]]);
+  const requested = [];
+
+  await syncProductImages(
+    [1],
+    () => {},
+    async url => {
+      requested.push(new URL(url, 'http://localhost').searchParams.get('ids'));
+      currentVersion.set(1, 2); // Superseded while request is in flight.
+      throw new Error('network glitch');
+    },
+    {
+      versions: snapshot,
+      isCurrent: (id, ver) => currentVersion.get(id) === ver,
+    },
+  );
+
+  assert.deepEqual(requested, ['1']);
+});
+
+test('drops stale rows on JSON receipt even if fetch succeeded', async () => {
+  const currentVersion = new Map([[1, 1], [2, 1]]);
+  const snapshot = new Map([[1, 1], [2, 1]]);
+  const applied = [];
+
+  await syncProductImages(
+    [1, 2],
+    rows => applied.push(...rows),
+    async () => {
+      currentVersion.set(1, 2); // ID 1 superseded while fetch was in flight.
+      return response([
+        { productId: 1, image: 'images/stale-1.jpg' },
+        { productId: 2, image: 'images/fresh-2.jpg' },
+      ]);
+    },
+    {
+      versions: snapshot,
+      isCurrent: (id, ver) => currentVersion.get(id) === ver,
+    },
+  );
+
+  assert.deepEqual(applied, [{ productId: 2, image: 'images/fresh-2.jpg' }]);
+});

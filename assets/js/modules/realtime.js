@@ -1,6 +1,6 @@
 // Đồng bộ ảnh sản phẩm theo sự kiện WebSocket. Module này giữ một socket cho mỗi tab.
 import { state } from './api.js';
-import { syncProductImages } from './product-image-sync.mjs';
+import { syncProductImages, validIds } from './product-image-sync.mjs';
 
 const PLACEHOLDER = 'assets/icons/product-placeholder.svg';
 let socket = null;
@@ -15,8 +15,22 @@ function websocketUrl() {
   return `${protocol}//${location.hostname || 'localhost'}:8081/ws`;
 }
 
+function normalizeImage(image) {
+  return typeof image === 'string' && image.trim() !== '' ? image.trim() : PLACEHOLDER;
+}
+
+function nextImageVersion(productId) {
+  const version = (imageRequestVersion.get(productId) || 0) + 1;
+  imageRequestVersion.set(productId, version);
+  return version;
+}
+
+function isCurrentImageVersion(productId, version) {
+  return version !== undefined && imageRequestVersion.get(productId) === version;
+}
+
 function publicUrl(image) {
-  const path = image || PLACEHOLDER;
+  const path = normalizeImage(image);
   const relative = /^(?:images|assets)\//.test(path) ? `../${path}` : path;
   return new URL(relative, document.baseURI).href;
 }
@@ -55,15 +69,14 @@ function applyDomImage(productId, image) {
 }
 
 function applyImage(productId, image, version) {
-  if (imageRequestVersion.get(productId) !== version) return;
-  const normalized = typeof image === 'string' && image.trim() !== '' ? image : PLACEHOLDER;
+  if (!isCurrentImageVersion(productId, version)) return;
+  const normalized = normalizeImage(image);
   setStateImage(productId, normalized);
   applyDomImage(productId, normalized);
 }
 
-function loadImage(productId, image) {
-  const version = (imageRequestVersion.get(productId) || 0) + 1;
-  imageRequestVersion.set(productId, version);
+function loadImage(productId, image, version) {
+  if (!isCurrentImageVersion(productId, version)) return;
   const url = publicUrl(image);
   const preload = new Image();
   preload.onload = () => applyImage(productId, image, version);
@@ -72,9 +85,25 @@ function loadImage(productId, image) {
 }
 
 async function syncImages(ids) {
-  await syncProductImages(ids, rows => {
-    rows.forEach(row => loadImage(Number(row.productId), row.image));
+  const uniqueIds = validIds(ids);
+  if (!uniqueIds.length) return;
+  const requestVersions = new Map();
+  uniqueIds.forEach(productId => {
+    requestVersions.set(productId, nextImageVersion(productId));
   });
+  await syncProductImages(
+    uniqueIds,
+    (rows, groupVersions) => {
+      rows.forEach(row => {
+        const productId = Number(row.productId);
+        const version = groupVersions ? groupVersions.get(productId) : requestVersions.get(productId);
+        if (!isCurrentImageVersion(productId, version)) return;
+        loadImage(productId, row.image, version);
+      });
+    },
+    fetch,
+    { versions: requestVersions, isCurrent: isCurrentImageVersion },
+  );
 }
 
 function scheduleReconnect() {
