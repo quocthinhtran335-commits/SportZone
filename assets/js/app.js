@@ -68,7 +68,7 @@ setRenderHook(render);
 
 document.addEventListener('input', e => { if (e.target.id === 'filter-q') filter(); });
 document.addEventListener('change', e => {
-  if (e.target.id.startsWith('filter-')) filter();
+  if (e.target.id.startsWith('filter-') && e.target.id !== 'filter-q') filter();
   if (e.target.name === 'size') updateVariant();
 });
 

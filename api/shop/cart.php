@@ -6,10 +6,10 @@ function cart_rows(?array $u): array {
     else { $rows=[]; foreach(($_SESSION['guest_cart']??[]) as $id=>$qty) $rows[]=['variant_id'=>$id,'quantity'=>$qty]; }
     $out=[];
     foreach($rows as $r) {
-        $v=one("SELECT v.*,p.slug,p.name,p.status,(SELECT image_url FROM Product_Images i WHERE i.product_id=p.product_id ORDER BY i.is_primary DESC,i.sort_order,i.image_id LIMIT 1) AS image FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.variant_id=?",[$r['variant_id']]);
+        $v=one("SELECT v.*,p.slug,p.name,p.status,c.is_active AS category_active,(SELECT image_url FROM Product_Images i WHERE i.product_id=p.product_id ORDER BY i.is_primary DESC,i.sort_order,i.image_id LIMIT 1) AS image FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id LEFT JOIN Categories c ON c.category_id=p.category_id WHERE v.variant_id=?",[$r['variant_id']]);
         if(!$v) continue;
         $image=trim((string)($v['image']??''));
-        $out[]=['variantId'=>(int)$v['variant_id'],'productId'=>(int)$v['product_id'],'id'=>$v['slug'],'name'=>$v['name'],'image'=>product_image_url_is_public($image)?$image:'assets/icons/product-placeholder.svg','size'=>$v['size'].($v['color']==='DEFAULT'?'':' / '.$v['color']),'qty'=>(int)$r['quantity'],'price'=>(int)$v['price'],'stock'=>(int)$v['stock_quantity'],'active'=>(bool)$v['is_active']&&$v['status']==='ACTIVE'];
+        $out[]=['variantId'=>(int)$v['variant_id'],'productId'=>(int)$v['product_id'],'id'=>$v['slug'],'name'=>$v['name'],'image'=>product_image_url_is_public($image)?$image:'assets/icons/product-placeholder.svg','size'=>$v['size'].($v['color']==='DEFAULT'?'':' / '.$v['color']),'qty'=>(int)$r['quantity'],'price'=>(int)$v['price'],'stock'=>(int)$v['stock_quantity'],'active'=>(bool)$v['is_active']&&(bool)$v['category_active']&&$v['status']==='ACTIVE'];
     }
     return $out;
 }
@@ -85,20 +85,30 @@ function cart_set(array $d): void {
             }
         }
 
-        $v = one(
-            "SELECT v.*,p.status,c.is_active AS category_active
-             FROM Product_Variants v
-             JOIN Products p ON p.product_id=v.product_id
-             JOIN Categories c ON c.category_id=p.category_id
-             WHERE v.variant_id=?",
-            [$id]
-        );
-        if (!$v) fail('Không tìm thấy sản phẩm.', 404);
-
         $n = $add ? (int)($old['quantity'] ?? 0) + $qty : $qty;
-        if ($n > 10) fail('Tối đa 10 sản phẩm cho mỗi size.');
-        if ($n > 0 && (!$v['is_active'] || !$v['category_active'] || $v['status'] !== 'ACTIVE' || $n > (int)$v['stock_quantity'])) {
-            fail('Sản phẩm không còn bán hoặc không đủ tồn kho.');
+        if ($n > 10) fail('Mỗi size chỉ được mua tối đa 10 sản phẩm.', 409, 'CART_LIMIT');
+
+        // Chỉ kiểm tra khả năng mua khi số lượng mới > 0. Giữ quyền xóa
+        // kể cả khi size đã hết hàng/ngừng bán hoặc không còn nhóm hàng.
+        if ($n > 0) {
+            $v = one(
+                "SELECT v.is_active,v.stock_quantity,p.status,c.is_active AS category_active
+                 FROM Product_Variants v
+                 JOIN Products p ON p.product_id=v.product_id
+                 LEFT JOIN Categories c ON c.category_id=p.category_id
+                 WHERE v.variant_id=? FOR UPDATE",
+                [$id]
+            );
+            if (!$v || !$v['is_active'] || !$v['category_active'] || $v['status'] !== 'ACTIVE') {
+                fail('Sản phẩm không còn bán. Hãy kiểm tra lại giỏ hàng.', 409, 'CART_STOCK_CHANGED');
+            }
+            $stock = (int)$v['stock_quantity'];
+            if ($n > $stock) {
+                $message = $stock === 0
+                    ? 'Size này đã hết hàng. Hãy xóa khỏi giỏ hàng.'
+                    : 'Tồn kho đã thay đổi: size này chỉ còn ' . $stock . ' sản phẩm.';
+                fail($message, 409, 'CART_STOCK_CHANGED');
+            }
         }
 
         if ($u) {

@@ -37,6 +37,10 @@ export function updateSummary() {
   }
 }
 
+function cartLineLimit(item) {
+  return item.active === false ? 0 : Math.max(0, Math.min(10, Number(item.stock) || 0));
+}
+
 export function cartPage() {
   return title('Giỏ hàng của bạn', state.cart.length ? 'Một bước gần hơn đến buổi tập tiếp theo.' : '') +
     (state.cart.length
@@ -44,7 +48,12 @@ export function cartPage() {
           const p = product(x.id) || { id: x.id, productId: x.productId, name: x.name, image: 'assets/icons/product-placeholder.svg' };
           const variantId = esc(x.variantId);
           const itemLabel = `${esc(p.name)} size ${esc(x.size)}`;
-          return `<article class="cart-row" data-variant-id="${variantId}"><div class="cart-photo" data-product-id="${esc(p.productId || x.productId || '')}">${image(p)}</div><div><h3><a href="${url(p)}">${esc(p.name)}</a></h3><small>Size / quy cách: ${esc(x.size)}</small><div><div class="quantity"><button type="button" data-action="qty" data-variant-id="${variantId}" data-delta="-1" aria-label="Giảm số lượng ${itemLabel}" ${x.qty <= 1 ? 'disabled' : ''}>−</button><span>${x.qty}</span><button type="button" data-action="qty" data-variant-id="${variantId}" data-delta="1" aria-label="Tăng số lượng ${itemLabel}" ${x.qty >= 10 ? 'disabled' : ''}>+</button></div><button type="button" class="remove" data-action="remove" data-variant-id="${variantId}" aria-label="Xóa ${itemLabel}">Xóa</button></div></div><strong class="price">${money(x.price * x.qty)}</strong></article>`;
+          const limit = cartLineLimit(x);
+          const needsReduction = limit > 0 && x.qty > limit;
+          const note = x.active === false ? 'Sản phẩm không còn bán. Hãy xóa khỏi giỏ hàng.'
+            : limit === 0 ? 'Size này đã hết hàng. Hãy xóa khỏi giỏ hàng.'
+            : needsReduction ? `Chỉ còn ${limit} sản phẩm. Bấm − để giảm xuống ${limit}.` : '';
+          return `<article class="cart-row" data-variant-id="${variantId}"><div class="cart-photo" data-product-id="${esc(p.productId || x.productId || '')}">${image(p)}</div><div><h3><a href="${url(p)}">${esc(p.name)}</a></h3><small>Size / quy cách: ${esc(x.size)}</small>${note ? `<p class="muted">${note}</p>` : ''}<div><div class="quantity"><button type="button" data-action="qty" data-variant-id="${variantId}" data-delta="-1" aria-label="Giảm số lượng ${itemLabel}${needsReduction ? ` xuống ${limit}` : ''}" ${x.qty <= 1 || limit === 0 ? 'disabled' : ''}>−</button><span>${x.qty}</span><button type="button" data-action="qty" data-variant-id="${variantId}" data-delta="1" aria-label="Tăng số lượng ${itemLabel}" ${x.qty >= limit ? 'disabled' : ''}>+</button></div><button type="button" class="remove" data-action="remove" data-variant-id="${variantId}" aria-label="Xóa ${itemLabel}">Xóa</button></div></div><strong class="price">${money(x.price * x.qty)}</strong></article>`;
         }).join('')}</div>${summary()}</div>`
       : empty('Giỏ hàng đang trống', 'Khám phá những trang bị mới cho môn thể thao bạn yêu thích.', 'products.html', 'Khám phá sản phẩm'));
 }
@@ -158,7 +167,7 @@ async function reloadCartWithNotice(message) {
   try {
     await refresh(true);
   } catch {
-    // Keep the original conflict/missing message if refreshing fails.
+    message += ' Không tải được giỏ hàng mới. Vui lòng tải lại trang.';
   }
   notify(message);
 }
@@ -170,7 +179,7 @@ async function updateCartLine(b, nextQtyFor) {
     return;
   }
   const expectedQty = readDisplayedQty(b, item);
-  const qty = nextQtyFor(expectedQty);
+  const qty = nextQtyFor(expectedQty, item);
   if (!Number.isInteger(qty) || qty < 0) return;
   try {
     const result = await mutate('cart', { variantId, qty, mode: 'set', expectedQty });
@@ -220,10 +229,12 @@ async function applyCouponCode(code, successMessage) {
 export const cartClickHandlers = {
   async qty(b) {
     const delta = Number(b?.dataset?.delta);
-    if (!Number.isInteger(delta) || delta === 0) return;
-    await updateCartLine(b, expectedQty => {
-      const next = expectedQty + delta;
-      return next >= 1 ? next : -1;
+    if (delta !== 1 && delta !== -1) return;
+    await updateCartLine(b, (expectedQty, item) => {
+      const limit = cartLineLimit(item);
+      if (limit === 0) return -1;
+      if (delta === 1) return expectedQty < limit ? expectedQty + 1 : -1;
+      return expectedQty > 1 ? Math.min(limit, expectedQty - 1) : -1;
     });
   },
   async remove(b) {

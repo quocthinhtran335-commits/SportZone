@@ -31,6 +31,37 @@ export const catName = c => activeCategories().find(x => x.slug === c)?.name
   || 'Sản phẩm';
 export const image = p => `<img${p?.productId ? ` data-product-id="${esc(p.productId)}"` : ''} src="${esc(M(p?.image || 'assets/icons/product-placeholder.svg'))}" alt="${esc(p?.name || 'Sản phẩm')}" loading="lazy" onload="fit(this)" onerror="this.onerror=null;this.src='../assets/icons/product-placeholder.svg'">`;
 export const wished = id => read('wishlist', []).includes(id);
+const pendingWishes = new Set();
+export const wishlistPending = id => pendingWishes.has(id);
+const wishLabel = on => on ? 'Bỏ khỏi yêu thích' : 'Thêm vào yêu thích';
+const wishText = (on, detail) => detail ? (on ? '♥ Đã yêu thích' : '♥ Yêu thích') : '♥';
+
+function wishButton(id, detail = false) {
+  const on = wished(id);
+  return `<button type="button" class="wish${detail ? ' detail-wish' : ''}${on ? ' on' : ''}" data-action="wishlist" data-product="${esc(id)}" aria-pressed="${on}" aria-label="${wishLabel(on)}"${wishlistPending(id) ? ' aria-disabled="true"' : ''}>${wishText(on, detail)}</button>`;
+}
+
+export function updateWishButtons() {
+  document.querySelectorAll('button[data-action="wishlist"]').forEach(button => {
+    const on = wished(button.dataset.product);
+    if (button.getAttribute('aria-pressed') === String(on)) return;
+    button.classList.toggle('on', on);
+    button.setAttribute('aria-pressed', String(on));
+    button.setAttribute('aria-label', wishLabel(on));
+    const text = wishText(on, button.classList.contains('detail-wish'));
+    if (button.textContent !== text) button.textContent = text;
+  });
+}
+
+export function setWishlistPending(id, pending) {
+  if (pending) pendingWishes.add(id);
+  else pendingWishes.delete(id);
+  document.querySelectorAll('button[data-action="wishlist"]').forEach(button => {
+    if (button.dataset.product !== id) return;
+    if (pending) button.setAttribute('aria-disabled', 'true');
+    else button.removeAttribute('aria-disabled');
+  });
+}
 
 export function card(p, i = 0) {
   const reviews = read('reviews', []).filter(r => r.product === p.id);
@@ -41,7 +72,7 @@ export function card(p, i = 0) {
       <div class="photo" data-product-id="${esc(p.productId)}" style="${bgVar(p)}">
         <a href="${url(p)}">${image(p)}</a>
         ${soldOut ? '<span class="tag">Hết hàng</span>' : discounted ? `<span class="tag sale">−${Math.round((1 - p.price / p.originalPrice) * 100)}%</span>` : i < 2 ? '<span class="tag">Gợi ý cho bạn</span>' : ''}
-        <button class="wish ${wished(p.id) ? 'on' : ''}" data-action="wishlist" data-product="${esc(p.id)}" aria-pressed="${wished(p.id)}" aria-label="${wished(p.id) ? 'Bỏ khỏi yêu thích' : 'Thêm vào yêu thích'}">♥</button>
+        ${wishButton(p.id)}
         <a href="${url(p)}" class="quick" aria-label="Chọn ${esc(p.name)}" style="text-align:center">+</a>
       </div>
       <div class="meta">
@@ -255,7 +286,7 @@ export function detail() {
             <input name="qty" type="number" min="1" max="10" step="1" value="1" required style="width:90px">
           </label>
           <div class="detail-actions">
-            <button type="button" class="wish detail-wish ${wished(p.id) ? 'on' : ''}" data-action="wishlist" data-product="${esc(p.id)}" aria-pressed="${wished(p.id)}">${wished(p.id) ? '♥ Đã yêu thích' : '♥ Yêu thích'}</button>
+            ${wishButton(p.id, true)}
             <button class="btn lime" name="intent" value="add">Thêm vào giỏ +</button>
             <button class="btn" name="intent" value="buy">Mua ngay<i class="arr" aria-hidden="true"></i></button>
           </div>
@@ -309,18 +340,53 @@ export function detail() {
 export function updateVariant() {
   const p = product(state.params.get('id'));
   const size = $('#add-form input[name="size"]:checked')?.value;
+  if (!size) return;
   const v = p?.variants.find(x => x.size === size);
-  if (!v) return;
-  $('#variant-price').innerHTML = money(v.price) + (v.originalPrice > v.price ? ` <span class="old">${money(v.originalPrice)}</span>` : '');
-  $('#variant-stock').textContent = 'Còn ' + v.stock + ' sản phẩm';
-  $('#add-form input[name="qty"]').max = Math.max(1, Math.min(10, v.stock));
-  $('#add-form').querySelectorAll('button[name="intent"]').forEach(b => { b.disabled = v.stock === 0; });
+  const stock = v?.stock ?? 0;
+  const price = $('#variant-price');
+  const priceHtml = v ? money(v.price) + (v.originalPrice > v.price ? ` <span class="old">${money(v.originalPrice)}</span>` : '') : '—';
+  if (price.innerHTML !== priceHtml) price.innerHTML = priceHtml;
+  const stockLabel = $('#variant-stock');
+  const stockText = v ? 'Còn ' + stock + ' sản phẩm' : 'Size đã chọn không còn khả dụng';
+  if (stockLabel.textContent !== stockText) stockLabel.textContent = stockText;
+  $('#add-form input[name="qty"]').max = Math.max(1, Math.min(10, stock));
+  $('#add-form').querySelectorAll('button[name="intent"]').forEach(b => { b.disabled = stock === 0; });
+  return stock > 0;
 }
+
+const wishedProducts = () => read('wishlist', []).map(product).filter(Boolean);
+const noWishes = () => empty('Chưa có sản phẩm yêu thích', 'Bấm ♥ trên sản phẩm để lưu lại.', 'products.html', 'Khám phá sản phẩm');
 
 export function wishlistPage() {
   if (!user()) return title('Sản phẩm yêu thích') + requireLogin();
-  const items = read('wishlist', []).map(id => product(id)).filter(Boolean);
-  return title('Sản phẩm yêu thích', 'Những món bạn đã lưu để quay lại sau.') + `<div class="account-layout">${accountMenu()}<div>${items.length ? `<div class="product-grid">${items.map(card).join('')}</div>` : empty('Chưa có sản phẩm yêu thích', 'Bấm ♥ trên sản phẩm để lưu lại.', 'products.html', 'Khám phá sản phẩm')}</div></div>`;
+  const items = wishedProducts();
+  return title('Sản phẩm yêu thích', 'Những món bạn đã lưu để quay lại sau.') + `<div class="account-layout">${accountMenu()}<div id="wishlist-items">${items.length ? `<div class="product-grid">${items.map(card).join('')}</div>` : noWishes()}</div></div>`;
+}
+
+export function updateWishlistPage() {
+  const container = $('#wishlist-items');
+  if (!container) return;
+  const items = wishedProducts();
+  const grid = container.querySelector('.product-grid');
+  if (!grid) {
+    if (items.length) container.innerHTML = `<div class="product-grid">${items.map(card).join('')}</div>`;
+    return;
+  }
+  const active = document.activeElement;
+  const hadFocus = grid.contains(active);
+  if (!items.length) container.innerHTML = noWishes();
+  else {
+    const remaining = new Set(items.map(p => p.id));
+    const present = new Set();
+    grid.querySelectorAll('button[data-action="wishlist"]').forEach(button => {
+      const id = button.dataset.product;
+      if (!remaining.has(id)) button.closest('.product').remove();
+      else present.add(id);
+    });
+    const added = items.filter(p => !present.has(p.id));
+    if (added.length) grid.insertAdjacentHTML('afterbegin', added.map(card).join(''));
+  }
+  if (hadFocus && !active.isConnected) container.querySelector('button[data-action="wishlist"]:not([aria-disabled]), .empty a')?.focus({ preventScroll: true });
 }
 
 export function info() {
