@@ -242,6 +242,7 @@ function a_product_save(array $d, array $admin = []): array {
     }
     if ($images && $primary < 0) $primary = 0;
 
+    $beforeImage = $id ? product_primary_image_url($id) : null;
     $pid = tx(function () use ($id, $name, $slug, $categoryId, $brandId, $description, $material, $sport, $target, $status, $variants, $images, $primary, $admin) {
         if (!one('SELECT category_id FROM Categories WHERE category_id=?', [$categoryId])) fail('Danh mục không tồn tại.');
         if ($brandId && !one('SELECT brand_id FROM Brands WHERE brand_id=?', [$brandId])) fail('Thương hiệu không tồn tại.');
@@ -314,6 +315,9 @@ function a_product_save(array $d, array $admin = []): array {
         ]);
         return $pid;
     });
+    // Chỉ phát sau khi tx() đã commit thành công. Upload tạm hoặc rollback không đi qua đây.
+    $afterImage = product_primary_image_url($pid);
+    if ($id && $beforeImage !== $afterImage) realtime_publish_product_image($pid);
     return product_detail($pid);
 }
 

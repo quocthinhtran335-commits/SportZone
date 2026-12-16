@@ -48,6 +48,12 @@ $config = [
         'closed_days' => (int)(getenv('CHAT_RETENTION_CLOSED_DAYS') ?: 30),
         'user_days' => (int)(getenv('CHAT_RETENTION_USER_DAYS') ?: 90),
     ],
+    // Kênh nội bộ PHP -> dịch vụ WebSocket. Chỉ bind/đăng thông báo trên loopback.
+    'realtime' => [
+        'publish_url' => getenv('SPORTZONE_REALTIME_PUBLISH_URL') ?: 'http://127.0.0.1:8081/internal/publish',
+        'token' => getenv('SPORTZONE_REALTIME_TOKEN') ?: '',
+        'timeout_ms' => (int)(getenv('SPORTZONE_REALTIME_TIMEOUT_MS') ?: 350),
+    ],
 ];
 
 if (!function_exists('config_is_https_request')) {

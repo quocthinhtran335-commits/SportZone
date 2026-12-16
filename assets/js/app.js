@@ -11,6 +11,7 @@ import { orderClickHandlers, orderLockedClickHandlers, returnForm } from './modu
 import { reviewForm } from './modules/reviews.js';
 import { contactForm } from './modules/contact.js';
 import { checkoutForm } from './modules/checkout.js';
+import { initRealtime } from './modules/realtime.js';
 
 // Cầu nối global cho các script thanh toán classic (pages/payment.js, legacy/vnpay-legacy.js) và inline onload="fit(this)".
 Object.assign(window, {
@@ -60,6 +61,7 @@ function render() {
   });
   if (p === 'payment.html' && typeof window.initPaymentPage === 'function') window.initPaymentPage();
   initChat();
+  initRealtime();
 }
 
 setRenderHook(render);

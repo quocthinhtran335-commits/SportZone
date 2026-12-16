@@ -7,3 +7,6 @@ storage/mail/*.eml
 storage/backups/*.sql*
 __pycache__/
 *.pyc
+/realtime/config.json
+/realtime/node_modules/
+/realtime/*.log

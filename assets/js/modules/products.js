@@ -29,14 +29,14 @@ export const catName = c => activeCategories().find(x => x.slug === c)?.name
   || state.products.find(p => p.cat === c)?.catName
   || STATIC_CAT_META[c]?.name
   || 'Sản phẩm';
-export const image = p => `<img src="${esc(M(p?.image || 'assets/icons/product-placeholder.svg'))}" alt="${esc(p?.name || 'Sản phẩm')}" loading="lazy" onload="fit(this)" onerror="this.onerror=null;this.src='../assets/icons/product-placeholder.svg'">`;
+export const image = p => `<img${p?.productId ? ` data-product-id="${esc(p.productId)}"` : ''} src="${esc(M(p?.image || 'assets/icons/product-placeholder.svg'))}" alt="${esc(p?.name || 'Sản phẩm')}" loading="lazy" onload="fit(this)" onerror="this.onerror=null;this.src='../assets/icons/product-placeholder.svg'">`;
 export const wished = id => read('wishlist', []).includes(id);
 
 export function card(p, i = 0) {
   const reviews = read('reviews', []).filter(r => r.product === p.id);
   return `
     <article class="product">
-      <div class="photo" style="${bgVar(p)}">
+      <div class="photo" data-product-id="${esc(p.productId)}" style="${bgVar(p)}">
         <a href="${url(p)}">${image(p)}</a>
         ${p.originalPrice > p.price ? `<span class="tag sale">−${Math.round((1 - p.price / p.originalPrice) * 100)}%</span>` : i < 2 ? '<span class="tag">Gợi ý cho bạn</span>' : ''}
         <button class="wish ${wished(p.id) ? 'on' : ''}" data-action="wishlist" data-product="${esc(p.id)}" aria-pressed="${wished(p.id)}" aria-label="${wished(p.id) ? 'Bỏ khỏi yêu thích' : 'Thêm vào yêu thích'}">♥</button>
@@ -236,7 +236,7 @@ export function detail() {
     <div class="crumb"><a href="products.html">Sản phẩm</a> / <a href="${catUrl(p.cat)}">${esc(catName(p.cat))}</a> / ${esc(p.brand)}</div>
     <div class="detail">
       <div>
-        <div class="detail-photo" style="${bgVar(p)}">${image(p).replace('<img', '<img class="detail-img"')}</div>
+        <div class="detail-photo" data-product-id="${esc(p.productId)}" style="${bgVar(p)}">${image(p).replace('<img', '<img class="detail-img"')}</div>
         <p class="muted" style="font-size:12px;margin-top:12px">Ảnh theo dữ liệu gốc; nếu thiếu ảnh, hiển thị hình giữ chỗ.</p>
       </div>
       <div>

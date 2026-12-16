@@ -18,8 +18,8 @@ export function cartPage() {
   return title('Giỏ hàng của bạn', state.cart.length ? 'Một bước gần hơn đến buổi tập tiếp theo.' : '') +
     (state.cart.length
       ? `<div class="shopping"><div>${state.cart.map((x, i) => {
-          const p = product(x.id) || { id: x.id, name: x.name, image: 'assets/icons/product-placeholder.svg' };
-          return `<article class="cart-row">${image(p)}<div><h3><a href="${url(p)}">${esc(p.name)}</a></h3><small>Size / quy cách: ${esc(x.size)}</small><div><div class="quantity"><button data-action="qty" data-index="${i}" data-delta="-1" aria-label="Giảm số lượng" ${x.qty <= 1 ? 'disabled' : ''}>−</button><span>${x.qty}</span><button data-action="qty" data-index="${i}" data-delta="1" aria-label="Tăng số lượng" ${x.qty >= 10 ? 'disabled' : ''}>+</button></div><button class="remove" data-action="remove" data-index="${i}">Xóa</button></div></div><strong class="price">${money(x.price * x.qty)}</strong></article>`;
+          const p = product(x.id) || { id: x.id, productId: x.productId, name: x.name, image: 'assets/icons/product-placeholder.svg' };
+          return `<article class="cart-row"><div class="cart-photo" data-product-id="${esc(p.productId || x.productId || '')}">${image(p)}</div><div><h3><a href="${url(p)}">${esc(p.name)}</a></h3><small>Size / quy cách: ${esc(x.size)}</small><div><div class="quantity"><button data-action="qty" data-index="${i}" data-delta="-1" aria-label="Giảm số lượng" ${x.qty <= 1 ? 'disabled' : ''}>−</button><span>${x.qty}</span><button data-action="qty" data-index="${i}" data-delta="1" aria-label="Tăng số lượng" ${x.qty >= 10 ? 'disabled' : ''}>+</button></div><button class="remove" data-action="remove" data-index="${i}">Xóa</button></div></div><strong class="price">${money(x.price * x.qty)}</strong></article>`;
         }).join('')}</div>${summary()}</div>`
       : empty('Giỏ hàng đang trống', 'Khám phá những trang bị mới cho môn thể thao bạn yêu thích.', 'products.html', 'Khám phá sản phẩm'));
 }

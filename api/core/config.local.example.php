@@ -54,4 +54,10 @@ return [
         'closed_days' => 30,
         'user_days' => 90,
     ],
+    'realtime' => [
+        // Phải trùng với SPORTZONE_REALTIME_TOKEN của dịch vụ Node.
+        'publish_url' => 'http://127.0.0.1:8081/internal/publish',
+        'token' => '',
+        'timeout_ms' => 350,
+    ],
 ];

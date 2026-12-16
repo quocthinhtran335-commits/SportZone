@@ -7,8 +7,10 @@ header('Content-Type: application/json; charset=utf-8');
 start_app_session();
 require __DIR__.'/shop.php';
 require __DIR__.'/auth.php';
+require __DIR__.'/core/realtime.php';
 try {
     $action=$_GET['action']??'state';
+    if($action==='product_images' && $_SERVER['REQUEST_METHOD']==='GET') { echo json_encode(['ok'=>true,'data'=>product_images()],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR); exit; }
     if($action==='state' && $_SERVER['REQUEST_METHOD']==='GET') { echo json_encode(['ok'=>true,'data'=>state()],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR); exit; }
     if($_SERVER['REQUEST_METHOD']!=='POST') fail('Phương thức không được hỗ trợ.',405);
     if(!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??'')) fail('Phiên làm việc thay đổi. Vui lòng tải lại trang.',403);

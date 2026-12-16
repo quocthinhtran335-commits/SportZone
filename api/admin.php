@@ -8,6 +8,7 @@ apply_security_headers(true);
 header('Content-Type: application/json; charset=utf-8');
 start_app_session();
 require_once __DIR__ . '/payments/qr-payment.php';
+require_once __DIR__ . '/core/realtime.php';
 foreach (['lib', 'catalog', 'coupons', 'orders-read', 'orders-actions', 'inventory', 'users', 'stats', 'chats'] as $module) require __DIR__ . '/admin/' . $module . '.php';
 
 const ADMIN_GET = [

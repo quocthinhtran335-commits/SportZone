@@ -1,0 +1,13 @@
+{
+  "name": "sportzone-realtime",
+  "private": true,
+  "version": "1.0.0",
+  "description": "SportZone product image WebSocket relay",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

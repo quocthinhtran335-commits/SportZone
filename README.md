@@ -52,3 +52,11 @@ C:\xampp\php\php.exe tests/auth.php
 C:\xampp\php\php.exe tests/chat_history.php
 C:\xampp\php\php.exe tests/config_migration.php
 C:\xampp\php\php.exe tests/ops_security.php
+
+Realtime image updates
+----------------------
+The product image update path is implemented in `api/core/realtime.php`, `api/shop/catalog.php`, `api/admin/catalog.php`, `api/index.php`, `assets/js/modules/realtime.js`, and the product/cart renderers. The Node relay is in `realtime/`.
+
+Install Node.js LTS, copy `realtime/config.example.json` to `realtime/config.json`, set a random token in both that file and `api/core/config.local.php`, then run `npm --prefix realtime install` followed by `npm --prefix realtime start`. The full Windows/XAMPP procedure and LAN notes are in `realtime/README.md`.
+
+The browser does not poll for image changes. It opens one WebSocket per tab, reconnects with 1, 2, 4, 8 and up to 30 second delays, performs one image sync when the socket opens, and fetches an image only after a `product.image.changed` event. The update changes image elements and CSS backgrounds in place, so selected size, quantity, forms, and scroll position remain intact.

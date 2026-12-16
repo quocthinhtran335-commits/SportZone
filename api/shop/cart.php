@@ -6,9 +6,10 @@ function cart_rows(?array $u): array {
     else { $rows=[]; foreach(($_SESSION['guest_cart']??[]) as $id=>$qty) $rows[]=['variant_id'=>$id,'quantity'=>$qty]; }
     $out=[];
     foreach($rows as $r) {
-        $v=one("SELECT v.*,p.slug,p.name,p.status FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.variant_id=?",[$r['variant_id']]);
+        $v=one("SELECT v.*,p.slug,p.name,p.status,(SELECT image_url FROM Product_Images i WHERE i.product_id=p.product_id ORDER BY i.is_primary DESC,i.sort_order,i.image_id LIMIT 1) AS image FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.variant_id=?",[$r['variant_id']]);
         if(!$v) continue;
-        $out[]=['variantId'=>(int)$v['variant_id'],'id'=>$v['slug'],'name'=>$v['name'],'size'=>$v['size'].($v['color']==='DEFAULT'?'':' / '.$v['color']),'qty'=>(int)$r['quantity'],'price'=>(int)$v['price'],'stock'=>(int)$v['stock_quantity'],'active'=>(bool)$v['is_active']&&$v['status']==='ACTIVE'];
+        $image=trim((string)($v['image']??''));
+        $out[]=['variantId'=>(int)$v['variant_id'],'productId'=>(int)$v['product_id'],'id'=>$v['slug'],'name'=>$v['name'],'image'=>product_image_url_is_public($image)?$image:'assets/icons/product-placeholder.svg','size'=>$v['size'].($v['color']==='DEFAULT'?'':' / '.$v['color']),'qty'=>(int)$r['quantity'],'price'=>(int)$v['price'],'stock'=>(int)$v['stock_quantity'],'active'=>(bool)$v['is_active']&&$v['status']==='ACTIVE'];
     }
     return $out;
 }

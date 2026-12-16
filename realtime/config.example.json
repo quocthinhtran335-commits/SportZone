@@ -1,0 +1,9 @@
+{
+  "host": "127.0.0.1",
+  "port": 8081,
+  "token": "replace-with-a-long-random-value",
+  "allowedOrigins": [
+    "http://localhost",
+    "http://127.0.0.1"
+  ]
+}
