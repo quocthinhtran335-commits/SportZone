@@ -39,11 +39,11 @@ test('thẻ giá dùng giá cũ đúng size và không quảng cáo giảm giá 
 });
 
 test('lọc giá và sắp xếp theo số trên thẻ, không loại mất sản phẩm hết hàng', () => {
-  state.products = [available, soldOut];
+  state.products = [{ ...soldOut, price: 1500000 }, available];
   nodes.set('#filter-q', { value: '' });
   nodes.set('#filter-cat', { value: '' });
   nodes.set('#filter-brand', { value: '' });
-  nodes.set('#filter-price', { value: '400000-600000' });
+  nodes.set('#filter-price', { value: 'under-1m' });
   nodes.set('#filter-sort', { value: 'low' });
   nodes.set('#result-count', {});
   nodes.set('#results', {});
@@ -56,7 +56,7 @@ test('lọc giá và sắp xếp theo số trên thẻ, không loại mất sả
   filter();
   assert.equal(nodes.get('#result-count').textContent, '2 sản phẩm');
   const html = nodes.get('#results').innerHTML;
-  assert.ok(html.indexOf('Giày hết hàng') < html.indexOf('Giày thử giá'));
+  assert.ok(html.indexOf('Giày thử giá') < html.indexOf('Giày hết hàng'));
 });
 
 test('trang chi tiết hiển thị cặp giá của size đang chọn, độc lập thẻ giá', () => {

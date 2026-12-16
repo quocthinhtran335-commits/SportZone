@@ -15,6 +15,12 @@ export const cats = [
 
 const STATIC_CAT_META = Object.fromEntries(cats.map(([slug, name, desc, photo]) => [slug, { name, desc, photo }]));
 
+const PRICE_BANDS = [
+  { id: 'under-1m', label: 'Dưới 1.000.000đ', contains: price => price < 1_000_000 },
+  { id: '1m-to-2m', label: 'Từ 1.000.000đ đến 2.000.000đ', contains: price => price >= 1_000_000 && price <= 2_000_000 },
+  { id: 'over-2m', label: 'Trên 2.000.000đ', contains: price => price > 2_000_000 },
+];
+
 export function activeCategories() {
   if (Array.isArray(state.data?.categories)) return state.data.categories;
   return cats.map(([slug, name]) => ({ slug, name }));
@@ -213,9 +219,7 @@ export function catalog() {
           Khoảng giá
           <select id="filter-price">
             <option value="">Tất cả mức giá</option>
-            <option value="0-1000000">Dưới 1.000.000đ</option>
-            <option value="1000000-2000000">1.000.000 – 2.000.000đ</option>
-            <option value="2000000-99999999">Trên 2.000.000đ</option>
+            ${PRICE_BANDS.map(({ id, label }) => `<option value="${id}">${label}</option>`).join('')}
           </select>
         </label>
         <button class="link" data-action="reset-filters">Xóa bộ lọc</button>
@@ -242,13 +246,14 @@ export function filter() {
   const q = normalize($('#filter-q').value.trim());
   const cat = $('#filter-cat').value;
   const brand = $('#filter-brand').value;
-  const range = $('#filter-price').value.split('-').map(Number);
+  const priceFilter = $('#filter-price').value;
+  const band = PRICE_BANDS.find(({ id }) => id === priceFilter);
   const sort = $('#filter-sort').value;
   const ps = state.products.filter(p =>
     (!cat || p.cat === cat) &&
     (!brand || p.brand === brand) &&
     (!q || normalize(p.name + ' ' + p.brand + ' ' + catName(p.cat)).includes(q)) &&
-    (!$('#filter-price').value || (p.price >= range[0] && p.price < range[1])),
+    (!band || band.contains(p.price)),
   );
   if (sort === 'low') ps.sort((a, b) => a.price - b.price);
   if (sort === 'high') ps.sort((a, b) => b.price - a.price);

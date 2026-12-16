@@ -181,7 +181,7 @@ def inventory(browser, remove=False):
 def catalogue(browser):
     shop = Shop(browser, 'products.html')
     page = shop.page
-    filters = {'q': 'runner', 'cat': 'running-shoes', 'brand': 'Test Brand', 'price': '0-1000000', 'sort': 'high'}
+    filters = {'q': 'runner', 'cat': 'running-shoes', 'brand': 'Test Brand', 'price': 'under-1m', 'sort': 'high'}
     page.locator('#filter-q').fill(filters['q'])
     for control, value in list(filters.items())[1:]:
         page.locator('#filter-' + control).select_option(value)
