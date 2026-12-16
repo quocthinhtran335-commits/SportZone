@@ -34,18 +34,20 @@ export const wished = id => read('wishlist', []).includes(id);
 
 export function card(p, i = 0) {
   const reviews = read('reviews', []).filter(r => r.product === p.id);
+  const soldOut = p.stock === 0;
+  const discounted = !soldOut && p.originalPrice > p.price;
   return `
     <article class="product">
       <div class="photo" data-product-id="${esc(p.productId)}" style="${bgVar(p)}">
         <a href="${url(p)}">${image(p)}</a>
-        ${p.originalPrice > p.price ? `<span class="tag sale">−${Math.round((1 - p.price / p.originalPrice) * 100)}%</span>` : i < 2 ? '<span class="tag">Gợi ý cho bạn</span>' : ''}
+        ${soldOut ? '<span class="tag">Hết hàng</span>' : discounted ? `<span class="tag sale">−${Math.round((1 - p.price / p.originalPrice) * 100)}%</span>` : i < 2 ? '<span class="tag">Gợi ý cho bạn</span>' : ''}
         <button class="wish ${wished(p.id) ? 'on' : ''}" data-action="wishlist" data-product="${esc(p.id)}" aria-pressed="${wished(p.id)}" aria-label="${wished(p.id) ? 'Bỏ khỏi yêu thích' : 'Thêm vào yêu thích'}">♥</button>
         <a href="${url(p)}" class="quick" aria-label="Chọn ${esc(p.name)}" style="text-align:center">+</a>
       </div>
       <div class="meta">
         <small>${esc(p.brand)} / ${esc(catName(p.cat))}</small>
         <h3><a href="${url(p)}">${esc(p.name)}</a></h3>
-        <span class="price">${money(p.price)}</span>${p.originalPrice > p.price ? `<span class="old">${money(p.originalPrice)}</span>` : ''}
+        <span class="price">${soldOut ? 'Giá tham khảo: ' : ''}${money(p.price)}</span>${discounted ? `<span class="old">${money(p.originalPrice)}</span>` : ''}
         <div class="rating">${reviews.length ? '★ ' + (reviews.reduce((s, r) => s + r.rating, 0) / reviews.length).toFixed(1) + ' · ' + reviews.length + ' đánh giá' : 'Chưa có đánh giá'}</div>
       </div>
     </article>

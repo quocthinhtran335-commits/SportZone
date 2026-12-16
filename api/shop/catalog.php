@@ -16,7 +16,28 @@ function catalog(): array {
     $vs=query('SELECT * FROM Product_Variants WHERE is_active=1 ORDER BY variant_id')->fetchAll(); $by=[];
     foreach($vs as $v) $by[$v['product_id']][]=['variantId'=>(int)$v['variant_id'],'size'=>$v['size'].($v['color']==='DEFAULT'?'':' / '.$v['color']),'price'=>(int)$v['price'],'originalPrice'=>(int)($v['compare_at_price']??0),'stock'=>(int)$v['stock_quantity']];
     $out=[];
-    foreach($rows as $p) { $v=$by[$p['product_id']]??[]; if(!$v) continue; $out[]=['id'=>$p['slug'],'productId'=>(int)$p['product_id'],'name'=>$p['name'],'brand'=>$p['brand']??'SportZone','cat'=>$p['cat'],'catName'=>$p['cat_name'],'description'=>$p['description']??'','image'=>$p['image']?:'assets/icons/product-placeholder.svg','price'=>min(array_column($v,'price')),'originalPrice'=>$v[0]['originalPrice'],'sizes'=>array_column($v,'size'),'variants'=>$v,'stock'=>array_sum(array_column($v,'stock'))]; }
+    foreach ($rows as $p) {
+        $variants = $by[$p['product_id']] ?? [];
+        if (!$variants) continue;
+        $cheapest = $variants[0];
+        $inStock = null;
+        $stock = 0;
+        // Biến thể đã xếp theo variant_id, nên giá bằng nhau giữ ID nhỏ hơn.
+        foreach ($variants as $v) {
+            $stock += $v['stock'];
+            if ($v['price'] < $cheapest['price']) $cheapest = $v;
+            if ($v['stock'] > 0 && ($inStock === null || $v['price'] < $inStock['price'])) $inStock = $v;
+        }
+        // Khi hết hàng vẫn gửi giá tham khảo để danh mục, bộ lọc và wishlist giữ nguyên.
+        $offer = $inStock ?? $cheapest;
+        $out[] = [
+            'id' => $p['slug'], 'productId' => (int)$p['product_id'], 'name' => $p['name'],
+            'brand' => $p['brand'] ?? 'SportZone', 'cat' => $p['cat'], 'catName' => $p['cat_name'],
+            'description' => $p['description'] ?? '', 'image' => $p['image'] ?: 'assets/icons/product-placeholder.svg',
+            'price' => $offer['price'], 'originalPrice' => $offer['originalPrice'],
+            'sizes' => array_column($variants, 'size'), 'variants' => $variants, 'stock' => $stock,
+        ];
+    }
     return $out;
 }
 

@@ -19,6 +19,7 @@ function updatePaymentChoice() {
     ? `<div class="payment-hint-title">${icon('shield')} Quét mã ngay trên SportZone</div><p>Mã QR tự điền số tiền và nội dung chuyển khoản của đơn hàng. ${stateData.vietqr.automatic ? 'Trang sẽ tự cập nhật khi ngân hàng xác nhận tiền về qua PayOS.' : 'Cửa hàng kiểm tra tiền về trước khi xác nhận thanh toán.'}</p>`
     : method === 'bank' ? 'Thông tin chuyển khoản hiển thị sau khi đặt hàng. Cửa hàng kiểm tra khoản chuyển và xác nhận.'
     : 'Bạn thanh toán khi nhận hàng. Cửa hàng sẽ liên hệ xác nhận đơn.';
+  if ($('#checkout-form[data-reload-cart]')) return;
   $('#checkout-submit-label').textContent = method === 'vietqr' ? 'Đặt hàng & xem mã VietQR' : 'Xác nhận đặt hàng';
 }
 

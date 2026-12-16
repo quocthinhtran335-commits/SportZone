@@ -436,7 +436,7 @@ try {
         'expectedTotal' => $c07AfterTotals['total'],
     ], $cust2);
     check($c07Replay === $c07Order, 'C07: gửi lại cùng key sau khi giỏ rỗng trả đúng đơn cũ');
-    check((int)one('SELECT COUNT(*) n FROM Orders WHERE checkout_key=?', [$c07Key]) === 1, 'C07: cùng key chỉ tạo một đơn');
+    check((int)one('SELECT COUNT(*) n FROM Orders WHERE checkout_key=?', [$c07Key])['n'] === 1, 'C07: cùng key chỉ tạo một đơn');
     $c07Item = one('SELECT variant_id,size_snapshot,quantity FROM Order_Items oi JOIN Orders o ON o.order_id=oi.order_id WHERE o.checkout_key=?', [$c07Key]);
     check((int)$c07Item['variant_id'] === 9607 && $c07Item['size_snapshot'] === '43' && (int)$c07Item['quantity'] === 1, 'C07: đơn thành công chứa đúng size 43');
     check((int)one('SELECT stock_quantity FROM Product_Variants WHERE variant_id=9607')['stock_quantity'] === $c07StockBefore - 1, 'C07: tồn size 43 chỉ giảm một lần');

@@ -85,11 +85,36 @@ try {
         'Lưu đúng thứ tự USER rồi AI vào Chat_Messages'
     );
 
-    // Kiểm tra gọi trực tiếp sportzone_chat($data, true) qua chat_handle_post không bị double-throttle
+    // Chạy cả đường xử lý mặc định, nhưng không bao giờ gọi Gemini thật.
+    $prompts = [];
+    $GLOBALS['sportzone_chat_http_transport'] = static function(array $payload) use (&$prompts): array {
+        $prompts[] = $payload;
+        return ['candidates' => [['content' => ['parts' => [
+            ['thought' => true, 'text' => 'Không hiển thị'],
+            ['text' => '**Phản hồi tư vấn giả**'],
+        ]]]]];
+    };
+
+    $outside = ['Thời tiết hôm nay thế nào?', 'Hôm nay có mưa không?', 'Thoi tiet hom nay the nao?', 'Xin chào!', 'Chào SportZone!'];
+    $config['gemini_api_key'] = '';
+    foreach ($outside as $message) {
+        $reply = chat_handle_post(['message' => $message])['reply'];
+        check(str_starts_with($reply, 'Mình chỉ hỗ trợ'), 'Từ chối tại chỗ, không cần khóa Gemini: ' . $message);
+    }
+
     $config['gemini_api_key'] = 'test-key-no-network';
-    $res2 = chat_handle_post(['message' => 'Thời tiết hôm nay thế nào?']);
-    check(is_string($res2['reply'] ?? null) && $res2['reply'] !== '', 'chat_handle_post dùng sportzone_chat($data, true) thành công');
-    check((int)one('SELECT attempts FROM Api_Rate_Limits WHERE bucket_key = ?', [$bucketKey])['attempts'] === 7, 'Không double-throttle khi gọi sportzone_chat($data, true) (6 -> 7)');
+    $reply = chat_handle_post(['message' => $outside[0]])['reply'];
+    check(str_starts_with($reply, 'Mình chỉ hỗ trợ') && $prompts === [], 'Câu hỏi ngoài phạm vi không gọi Gemini dù đã có khóa');
+    $inScope = ['Áo chạy bộ còn không?', 'ao chay bo', 'Giày Nike dưới 2 triệu', 'Đổi/trả thế nào?'];
+    foreach ($inScope as $message) {
+        $reply = chat_handle_post(['message' => $message])['reply'];
+        check($reply === 'Phản hồi tư vấn giả', 'Câu hỏi trong phạm vi nhận phản hồi từ transport giả: ' . $message);
+    }
+    check(array_map(static fn(array $payload): string => $payload['contents'][0]['parts'][0]['text'], $prompts) === $inScope
+        && str_contains($prompts[2]['systemInstruction']['parts'][0]['text'], '2.000.000đ'),
+        'Chỉ gửi đúng câu hỏi trong phạm vi và giữ thông tin ngân sách');
+    check((int)one('SELECT attempts FROM Api_Rate_Limits WHERE bucket_key = ?', [$bucketKey])['attempts'] === 16,
+        'Mỗi tin nhắn mặc định chỉ tăng rate-limit một lần (6 -> 16)');
 
     // 3b. Giới hạn theo phiên người dùng/khách (chat-user) ngay cả khi đổi IP, và giới hạn theo giờ (chat-ip-hour)
     $actorBucket = hash('sha256', 'chat-user|' . chat_actor_key());

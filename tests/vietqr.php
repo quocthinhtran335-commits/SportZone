@@ -8,7 +8,7 @@ $testDb = 'sportzone_qr_test_' . bin2hex(random_bytes(6));
 $server = new PDO("mysql:host={$config['db_host']};port={$config['db_port']};charset=utf8mb4", $config['db_user'], $config['db_password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 $server->exec("CREATE DATABASE `$testDb` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
 $config['db_name'] = $testDb;
-$config['vietqr'] = ['enabled'=>true, 'provider'=>'vietqr','bank_id'=>'970422','bank_name'=>'MB Bank','account_no'=>'0847706939','account_name'=>'TRAN QUOC THINH'];
+$config['vietqr'] = ['enabled'=>true, 'provider'=>'vietqr','bank_id'=>'TESTBANK','bank_name'=>'SportZone Test Bank','account_no'=>'TESTACCT0001','account_name'=>'SPORTZONE TEST ACCOUNT'];
 $config['payos'] = ['client_id'=>'test-only', 'api_key'=>'test-only', 'checksum_key'=>'test-key', 'return_url'=>'http://localhost/return'];
 function check(bool $condition, string $name): void { if (!$condition) throw new RuntimeException('FAIL: ' . $name); echo 'PASS: ' . $name . PHP_EOL; }
 function rejected(callable $fn, int $code, string $name): void { try { $fn(); } catch (RuntimeException $e) { check($e->getCode() === $code, $name); return; } throw new RuntimeException('FAIL: accepted ' . $name); }
@@ -22,7 +22,7 @@ function fixture(int $id, bool $auto = true, string $status = 'PENDING'): void {
 }
 function webhook(int $id, array $changes=[]): array {
     $q=one('SELECT * FROM QR_Payments WHERE payment_id=?',[$id]);
-    $d=array_merge(['orderCode'=>(int)$q['provider_order_code'],'amount'=>125000,'code'=>'00','currency'=>'VND','accountNumber'=>'0847706939','paymentLinkId'=>$q['payment_link_id'],'reference'=>'TESTREF'.$id,'transactionDateTime'=>'2026-11-09 12:30:00','description'=>$q['description']],$changes);
+    $d=array_merge(['orderCode'=>(int)$q['provider_order_code'],'amount'=>125000,'code'=>'00','currency'=>'VND','accountNumber'=>'TESTACCT0001','paymentLinkId'=>$q['payment_link_id'],'reference'=>'TESTREF'.$id,'transactionDateTime'=>'2026-11-09 12:30:00','description'=>$q['description']],$changes);
     return ['code'=>'00','success'=>true,'data'=>$d,'signature'=>payos_signature($d)];
 }
 try {
@@ -37,12 +37,12 @@ try {
     fixture(1,false);
     $m=qr_payment(['id'=>'SZ-TEST-1'],['user_id'=>1],true);
     parse_str(parse_url($m['imageUrl'],PHP_URL_QUERY),$params);
-    check(strpos($m['imageUrl'],'https://img.vietqr.io/image/970422-0847706939-compact.png?')===0,'correct MB bank and recipient');
-    check($params['amount']==='125000' && $params['addInfo']==='SZTEST1' && $m['description']===$params['addInfo'] && $params['accountName']==='TRAN QUOC THINH','server amount, normalized order reference, and account name in QR');
+    check(strpos($m['imageUrl'],'https://img.vietqr.io/image/TESTBANK-TESTACCT0001-compact.png?')===0,'correct synthetic bank and recipient');
+    check($params['amount']==='125000' && $params['addInfo']==='SZTEST1' && $m['description']===$params['addInfo'] && $params['accountName']==='SPORTZONE TEST ACCOUNT','server amount, normalized order reference, and account name in QR');
     check(!$m['automatic'] && $m['status']==='PENDING','generating QR does not mark payment successful');
-    $config['vietqr']['account_no']='99999999';
-    check(qr_payment(['id'=>'SZ-TEST-1'],['user_id'=>1])['accountNo']==='0847706939','existing order retains its original receiving account');
-    $config['vietqr']['account_no']='0847706939';
+    $config['vietqr']['account_no']='ALTTESTACCT';
+    check(qr_payment(['id'=>'SZ-TEST-1'],['user_id'=>1])['accountNo']==='TESTACCT0001','existing order retains its original receiving account');
+    $config['vietqr']['account_no']='TESTACCT0001';
     rejected(fn()=>qr_payment(['id'=>'SZ-TEST-1'],['user_id'=>2]),404,'customer cannot read another payment');
     fixture(2);
     $q=one('SELECT * FROM QR_Payments WHERE payment_id=2');
@@ -50,7 +50,7 @@ try {
     $bad=webhook(2);$bad['data']['amount']=1;
     rejected(fn()=>payos_webhook($bad),401,'tampered webhook rejected');
     rejected(fn()=>payos_webhook(webhook(2,['amount'=>1])),422,'signed wrong amount rejected');
-    rejected(fn()=>payos_webhook(webhook(2,['accountNumber'=>'99999999'])),422,'signed wrong receiving account rejected');
+    rejected(fn()=>payos_webhook(webhook(2,['accountNumber'=>'ALTTESTACCT'])),422,'signed wrong receiving account rejected');
     rejected(fn()=>payos_webhook(webhook(2,['paymentLinkId'=>str_repeat('f',32)])),422,'signed wrong link rejected');
     rejected(fn()=>payos_webhook(webhook(2,['currency'=>'USD'])),422,'wrong currency rejected');
     rejected(fn()=>payos_webhook(webhook(2,['transactionDateTime'=>'2026-02-30 12:30:00'])),422,'invalid transaction date rejected');

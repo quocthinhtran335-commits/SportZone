@@ -24,10 +24,10 @@ $config['db_name'] = $testDb;
 $config['vietqr'] = [
     'enabled' => true,
     'provider' => 'payos',
-    'bank_id' => '970422',
-    'bank_name' => 'MB Bank',
-    'account_no' => '0847706939',
-    'account_name' => 'TRAN QUOC THINH',
+    'bank_id' => 'TESTBANK',
+    'bank_name' => 'SportZone Test Bank',
+    'account_no' => 'TESTACCT0001',
+    'account_name' => 'SPORTZONE TEST ACCOUNT',
 ];
 $config['payos'] = [
     'client_id' => 'test-only',
@@ -107,7 +107,7 @@ try {
     // ── Part A1: PayOS 231 + GET returns verified PENDING link ───────────────
     $qr1 = create_payos_order(1001, 'SZ-REC-PEND', 102, 125000);
     $linkId1 = 'payoslinkpending0000000000000001';
-    $validQrPayload = '00020101021238570010A00000072701270006970422011308477069390208QRIBFTTA530370454061250005802VN62130809SZRECPEND6304ABCD';
+    $validQrPayload = 'TEST-ONLY-INVALID-PAYMENT-QR-PAYLOAD';
 
     $GLOBALS['payos_http_transport'] = function (string $method, string $path, ?array $data) use ($qr1, $linkId1, $validQrPayload): array {
         if (db()->inTransaction()) {
@@ -123,8 +123,8 @@ try {
                 'amount' => 125000,
                 'currency' => 'VND',
                 'status' => 'PENDING',
-                'bin' => '970422',
-                'accountNumber' => '0847706939',
+                'bin' => 'TESTBANK',
+                'accountNumber' => 'TESTACCT0001',
                 'description' => $qr1['description'],
                 'qrCode' => $validQrPayload,
             ];
@@ -140,7 +140,7 @@ try {
     check($qr1After['checkout_url'] === 'https://pay.payos.vn/web/' . $linkId1, '231 + verified PENDING recovers checkout_url');
     check($res1['qrPayload'] === $validQrPayload && $res1['checkoutUrl'] === 'https://pay.payos.vn/web/' . $linkId1 && $res1['status'] === 'PENDING', 'qr_payment returns recovered PENDING QR');
 
-    $wh1 = make_webhook(1001, 125000, 'FT26330001', '2026-11-26 09:30:00');
+    $wh1 = make_webhook(1001, 125000, 'TEST-REF-1', '2026-11-26 09:30:00');
     check(payos_webhook($wh1) === 'paid', 'first webhook after PENDING recovery marks paid');
     check(payos_webhook($wh1) === 'duplicate', 'second identical webhook returns duplicate');
     $paidTrackCount1 = (int)one("SELECT COUNT(*) n FROM Order_Tracking WHERE order_id=1001 AND note LIKE 'PayOS xác nhận%'")['n'];
@@ -166,9 +166,9 @@ try {
                     'status' => 'PAID',
                     'qrCode' => $validQrPayload,
                     'transactions' => [[
-                        'accountNumber' => '0847706939',
+                        'accountNumber' => 'TESTACCT0001',
                         'amount' => 250000,
-                        'reference' => 'FT26330002',
+                        'reference' => 'TEST-REF-2',
                         'transactionDateTime' => '2026-11-26 10:15:00',
                         'description' => 'Thanh toan ' . $qr2['description'],
                     ]],
@@ -182,11 +182,11 @@ try {
     $qr2After = one('SELECT * FROM QR_Payments WHERE payment_id=1002');
     $pay2After = one('SELECT * FROM Payments WHERE payment_id=1002');
     check($qr2After['payment_link_id'] === $linkId2, '231 + verified PAID recovers payment_link_id');
-    check($pay2After['payment_status'] === 'SUCCESS' && $pay2After['transaction_id'] === 'payos:FT26330002', '231 + verified PAID marks payment SUCCESS immediately');
+    check($pay2After['payment_status'] === 'SUCCESS' && $pay2After['transaction_id'] === 'payos:TEST-REF-2', '231 + verified PAID marks payment SUCCESS immediately');
     check($pay2After['paid_at'] === '2026-11-26 03:15:00', '231 + verified PAID converts paid_at to UTC');
     check($res2['status'] === 'SUCCESS' && $res2['qrPayload'] === null, 'qr_payment hides QR after immediate PAID recovery');
 
-    $wh2 = make_webhook(1002, 250000, 'FT26330002', '2026-11-26 10:15:00');
+    $wh2 = make_webhook(1002, 250000, 'TEST-REF-2', '2026-11-26 10:15:00');
     check(payos_webhook($wh2) === 'duplicate', 'first webhook after PAID recovery returns duplicate');
     check(payos_webhook($wh2) === 'duplicate', 'second webhook after PAID recovery returns duplicate');
     check((int)one('SELECT COUNT(*) n FROM Order_Tracking WHERE order_id=1002')['n'] === 1, 'no duplicate tracking records after PAID recovery + webhooks');
@@ -209,7 +209,7 @@ try {
                     'amount' => 300000,
                     'currency' => 'VND',
                     'status' => 'PENDING',
-                    'accountNumber' => '9999999999',
+                    'accountNumber' => 'WRONGTESTACCT',
                     'description' => $qr3['description'],
                 ],
             ];
@@ -253,9 +253,9 @@ try {
                     'status' => 'PAID',
                     'qrCode' => $validQrPayload,
                     'transactions' => [[
-                        'accountNumber' => '0847706939',
+                        'accountNumber' => 'TESTACCT0001',
                         'amount' => 300000,
-                        'reference' => 'FT26330003',
+                        'reference' => 'TEST-REF-3',
                         'transactionDateTime' => '2026-11-26 11:00:00',
                         'description' => 'Thanh toan ' . $qr3['description'],
                     ]],
@@ -265,7 +265,7 @@ try {
         throw new RuntimeException("Unexpected payos_http call: $method $path");
     };
     $reconciled3 = a_payos_reconcile(['paymentId' => 1003], $admin);
-    check($reconciled3['payments'][0]['payment_status'] === 'SUCCESS' && $reconciled3['payments'][0]['transaction_id'] === 'payos:FT26330003', 'a_payos_reconcile resolves expired flagged PayOS payment to SUCCESS');
+    check($reconciled3['payments'][0]['payment_status'] === 'SUCCESS' && $reconciled3['payments'][0]['transaction_id'] === 'payos:TEST-REF-3', 'a_payos_reconcile resolves expired flagged PayOS payment to SUCCESS');
     check(one("SELECT audit_id FROM Admin_Audit_Logs WHERE action='payos_reconcile' AND target_id='1003'") !== null, 'a_payos_reconcile records Admin_Audit_Logs entry');
     check(a_reconcile()['counts']['payos_reconcile'] === 0, 'resolved PayOS order disappears from payos_reconcile');
 

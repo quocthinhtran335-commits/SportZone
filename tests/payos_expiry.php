@@ -35,7 +35,7 @@ $GLOBALS['payos_http_transport'] = function (string $method, string $path) use (
             $data['amountPaid'] = 90000;
             $data['amountRemaining'] = 0;
             $data['transactions'][] = [
-                'reference' => "TEST-$id", 'accountNumber' => $scenario === 'wrong-account' ? 'wrong' : '01234567',
+                'reference' => "TEST-$id", 'accountNumber' => $scenario === 'wrong-account' ? 'wrong' : 'TESTACCT0001',
                 'amount' => 90000, 'description' => "Pay SZ$id", 'transactionDateTime' => '2026-01-09 16:00:00',
             ];
             break;
@@ -56,7 +56,7 @@ function link_id(int $id): string { return 'payos-c08-link-' . $id; }
 
 function hook(int $id): array {
     $data = ['orderCode' => 1000000000000 + $id, 'amount' => 90000, 'currency' => 'VND', 'code' => '00',
-        'paymentLinkId' => link_id($id), 'accountNumber' => '01234567', 'reference' => "TEST-$id",
+        'paymentLinkId' => link_id($id), 'accountNumber' => 'TESTACCT0001', 'reference' => "TEST-$id",
         'transactionDateTime' => '2026-01-09 16:00:00'];
     return ['data' => $data, 'signature' => payos_signature($data)];
 }
@@ -75,7 +75,7 @@ function fixture(int $id, string $scenario = 'EXPIRED'): void {
     query("INSERT INTO Shipments (order_id,carrier_name) VALUES (?,'Test')", [$id]);
     query("INSERT INTO Payments (payment_id,order_id,request_key,payment_method,amount) VALUES (?,?,?,'BANK_TRANSFER',90000)", [$id, $id, "payos-$id"]);
     query("INSERT INTO QR_Payments (payment_id,provider,provider_order_code,payment_link_id,bank_id,bank_name,account_no,account_name,description,expires_at)
-           VALUES (?,'PAYOS',?,?,'970422','Test','01234567','Test',?,DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 HOUR))",
+           VALUES (?,'PAYOS',?,?,'TESTBANK','Test','TESTACCT0001','Test',?,DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 HOUR))",
           [$id, 1000000000000 + $id, link_id($id), "SZ$id"]);
 }
 

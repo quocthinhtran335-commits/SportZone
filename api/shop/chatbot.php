@@ -81,14 +81,67 @@ function chat_parse_price_range(string $message): array {
     ];
 }
 
+// Giữ ranh giới từ và dấu tiếng Việt cho bước xác định phạm vi.
+function chat_scope_text(string $text): string {
+    if (class_exists('Normalizer')) {
+        $text = Normalizer::normalize($text, Normalizer::FORM_C) ?: $text;
+    }
+    return trim(preg_replace('/[^\p{L}\p{M}\p{N}]+/u', ' ', mb_strtolower($text, 'UTF-8')) ?? '');
+}
+
+function chat_fold_vietnamese(string $text): string {
+    $text = strtr($text, [
+        'à' => 'a', 'á' => 'a', 'ạ' => 'a', 'ả' => 'a', 'ã' => 'a',
+        'â' => 'a', 'ầ' => 'a', 'ấ' => 'a', 'ậ' => 'a', 'ẩ' => 'a', 'ẫ' => 'a',
+        'ă' => 'a', 'ằ' => 'a', 'ắ' => 'a', 'ặ' => 'a', 'ẳ' => 'a', 'ẵ' => 'a',
+        'è' => 'e', 'é' => 'e', 'ẹ' => 'e', 'ẻ' => 'e', 'ẽ' => 'e',
+        'ê' => 'e', 'ề' => 'e', 'ế' => 'e', 'ệ' => 'e', 'ể' => 'e', 'ễ' => 'e',
+        'ì' => 'i', 'í' => 'i', 'ị' => 'i', 'ỉ' => 'i', 'ĩ' => 'i',
+        'ò' => 'o', 'ó' => 'o', 'ọ' => 'o', 'ỏ' => 'o', 'õ' => 'o',
+        'ô' => 'o', 'ồ' => 'o', 'ố' => 'o', 'ộ' => 'o', 'ổ' => 'o', 'ỗ' => 'o',
+        'ơ' => 'o', 'ờ' => 'o', 'ớ' => 'o', 'ợ' => 'o', 'ở' => 'o', 'ỡ' => 'o',
+        'ù' => 'u', 'ú' => 'u', 'ụ' => 'u', 'ủ' => 'u', 'ũ' => 'u',
+        'ư' => 'u', 'ừ' => 'u', 'ứ' => 'u', 'ự' => 'u', 'ử' => 'u', 'ữ' => 'u',
+        'ỳ' => 'y', 'ý' => 'y', 'ỵ' => 'y', 'ỷ' => 'y', 'ỹ' => 'y',
+        'đ' => 'd',
+    ]);
+    return preg_replace('/\p{Mn}+/u', '', $text) ?? $text;
+}
+
+function chat_matches_scope(string $message, array $terms): bool {
+    $words = explode(' ', chat_scope_text($message));
+    // Chỉ từ mà khách gõ không dấu mới được so khớp với từ khóa bỏ dấu.
+    // “mưa” khác “mua”, và “nào” không chứa từ độc lập “áo”.
+    $unaccented = array_map(static fn(string $word): bool => preg_match('/^[a-z0-9]+$/D', $word) === 1, $words);
+    $last = count($words);
+    foreach (array_unique($terms) as $term) {
+        $term = chat_scope_text((string)$term);
+        if ($term === '') continue;
+        $phrase = explode(' ', $term);
+        $folded = explode(' ', chat_fold_vietnamese($term));
+        $length = count($phrase);
+        for ($start = 0; $start <= $last - $length; $start++) {
+            for ($offset = 0; $offset < $length; $offset++) {
+                $i = $start + $offset;
+                if ($words[$i] !== $phrase[$offset] && (!$unaccented[$i] || $words[$i] !== $folded[$offset])) continue 2;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 function sportzone_chat(array $data, bool $alreadyChecked = false): array {
     global $config;
     $message = strval_input($data, 'message', 1200, 1);
     if (!$alreadyChecked) {
         chat_throttle();
     }
-    $key = trim((string)($config['gemini_api_key'] ?? ''));
-    if ($key === '') fail('Trợ lý chat chưa được cấu hình. Vui lòng liên hệ cửa hàng.', 503);
+    $scopeReply = ['reply'=>'Mình chỉ hỗ trợ thông tin về sản phẩm, giá, size, tồn kho, giao hàng, đổi trả và các chính sách của SportZone. Bạn muốn tìm hiểu nội dung nào?'];
+    $opening = chat_fold_vietnamese(chat_scope_text($message));
+    if (preg_match('/^(?:xin chao|chao|hello|hi|hey)(?: (?:sportzone|sport zone|shop|ban|ad))?$/D', $opening)) {
+        return $scopeReply;
+    }
 
     $products = catalog();
     $terms = ['sportzone','sản phẩm','mặt hàng','giày','quần áo','trang phục','áo','quần','vợt','bóng','túi','balo','phụ kiện','đồ thể thao','bóng đá','bóng rổ','bóng chuyền','cầu lông','chạy bộ','gym','tennis','pickleball','bơi','size','kích thước','giá','ngân sách','tài chính','tư vấn','gợi ý','mua','bán','rẻ','đắt','bình dân','cao cấp','còn hàng','tồn kho','đổi trả','hoàn hàng','giao hàng','vận chuyển','phí ship','mã giảm','khuyến mãi','coupon','voucher','thanh toán','đơn hàng','liên hệ','cửa hàng','shop','chính sách','thương hiệu','hãng','mẫu'];
@@ -99,39 +152,16 @@ function sportzone_chat(array $data, bool $alreadyChecked = false): array {
         $productTerms[] = $product['cat'];
         $productTerms[] = (string)($product['catName'] ?? '');
     }
-    $normalize = static function(string $value): string {
-        if (class_exists('Normalizer')) {
-            $value = Normalizer::normalize($value, Normalizer::FORM_C) ?: $value;
-        }
-        $value = mb_strtolower($value, 'UTF-8');
-        $value = strtr($value, [
-            'à' => 'a', 'á' => 'a', 'ạ' => 'a', 'ả' => 'a', 'ã' => 'a',
-            'â' => 'a', 'ầ' => 'a', 'ấ' => 'a', 'ậ' => 'a', 'ẩ' => 'a', 'ẫ' => 'a',
-            'ă' => 'a', 'ằ' => 'a', 'ắ' => 'a', 'ặ' => 'a', 'ẳ' => 'a', 'ẵ' => 'a',
-            'è' => 'e', 'é' => 'e', 'ẹ' => 'e', 'ẻ' => 'e', 'ẽ' => 'e',
-            'ê' => 'e', 'ề' => 'e', 'ế' => 'e', 'ệ' => 'e', 'ể' => 'e', 'ễ' => 'e',
-            'ì' => 'i', 'í' => 'i', 'ị' => 'i', 'ỉ' => 'i', 'ĩ' => 'i',
-            'ò' => 'o', 'ó' => 'o', 'ọ' => 'o', 'ỏ' => 'o', 'õ' => 'o',
-            'ô' => 'o', 'ồ' => 'o', 'ố' => 'o', 'ộ' => 'o', 'ổ' => 'o', 'ỗ' => 'o',
-            'ơ' => 'o', 'ờ' => 'o', 'ớ' => 'o', 'ợ' => 'o', 'ở' => 'o', 'ỡ' => 'o',
-            'ù' => 'u', 'ú' => 'u', 'ụ' => 'u', 'ủ' => 'u', 'ũ' => 'u',
-            'ư' => 'u', 'ừ' => 'u', 'ứ' => 'u', 'ự' => 'u', 'ử' => 'u', 'ữ' => 'u',
-            'ỳ' => 'y', 'ý' => 'y', 'ỵ' => 'y', 'ỷ' => 'y', 'ỹ' => 'y',
-            'đ' => 'd',
-        ]);
-        return preg_replace('/[\p{Mn}\p{P}\p{Z}]+/u', '', $value) ?? $value;
-    };
     $priceRange = chat_parse_price_range($message);
-    $normalizedMessage = $normalize($message);
-    $inScope = $priceRange['hasPrice'];
-    if (!$inScope) {
-        foreach (array_unique(array_merge($terms, $productTerms)) as $term) {
-            $normalizedTerm = $normalize((string)$term);
-            if ($normalizedTerm !== '' && mb_strpos($normalizedMessage, $normalizedTerm, 0, 'UTF-8') !== false) { $inScope = true; break; }
-        }
+    if (!$priceRange['hasPrice'] && !chat_matches_scope($message, array_merge($terms, $productTerms))) {
+        return $scopeReply;
     }
-    if (!$inScope) return ['reply'=>'Mình chỉ hỗ trợ thông tin về sản phẩm, giá, size, tồn kho, giao hàng, đổi trả và các chính sách của SportZone. Bạn muốn tìm hiểu nội dung nào?'];
 
+    $key = trim((string)($config['gemini_api_key'] ?? ''));
+    if ($key === '') fail('Trợ lý chat chưa được cấu hình. Vui lòng liên hệ cửa hàng.', 503);
+
+    $normalize = static fn(string $value): string => str_replace(' ', '', chat_fold_vietnamese(chat_scope_text($value)));
+    $normalizedMessage = $normalize($message);
     $stopWords = array_flip(['gia','trieu','nghin','ngan','dong','vnd','duoi','tren','khoang','tam','van','goi','mua','san','pham','nao','cho','minh','shop','cua','hang','khong','voi','den','toi','lai','giup','can','tim','chon','mau','loai','ngan','sach','tai','chinh','hon','qua','tro','xuong','len','bao','nhieu']);
     $needles = [];
     foreach ((preg_split('/\s+/', mb_strtolower($message, 'UTF-8')) ?: []) as $word) {
@@ -209,6 +239,29 @@ function sportzone_chat(array $data, bool $alreadyChecked = false): array {
         'contents' => [['role' => 'user', 'parts' => [['text' => $message]]]],
         'generationConfig' => ['temperature' => 0.2, 'maxOutputTokens' => 4096],
     ];
+    $result = chat_gemini_request($key, $payload);
+    $candidate = is_array($result) ? ($result['candidates'][0] ?? null) : null;
+    if (is_array($candidate) && ($candidate['finishReason'] ?? '') === 'MAX_TOKENS') {
+        error_log('SportZone Gemini response hit MAX_TOKENS');
+    }
+    $parts = is_array($candidate) ? ($candidate['content']['parts'] ?? []) : [];
+    $reply = '';
+    if (is_array($parts)) {
+        foreach ($parts as $part) {
+            if (is_array($part) && empty($part['thought']) && isset($part['text']) && is_string($part['text'])) {
+                $reply .= $part['text'];
+            }
+        }
+    }
+    $reply = trim(str_replace('**', '', $reply));
+    if ($reply === '') fail('Trợ lý chưa tạo được câu trả lời. Vui lòng thử lại.', 502);
+    return ['reply' => $reply];
+}
+
+function chat_gemini_request(string $key, array $payload): mixed {
+    if (PHP_SAPI === 'cli' && is_callable($GLOBALS['sportzone_chat_http_transport'] ?? null)) {
+        return ($GLOBALS['sportzone_chat_http_transport'])($payload);
+    }
     if (!function_exists('curl_init')) fail('Máy chủ chưa bật tiện ích cURL cho PHP.', 503);
     $headers = ['Content-Type: application/json', 'x-goog-api-key: '.$key];
     $modelName = 'models/gemini-3.5-flash-lite';
@@ -234,21 +287,5 @@ function sportzone_chat(array $data, bool $alreadyChecked = false): array {
         error_log('SportZone Gemini request failed with HTTP '.$status.($detail !== '' ? ': '.mb_substr($detail, 0, 300, 'UTF-8') : ''));
         fail('Chưa thể trả lời ngay lúc này. Bạn có thể thử lại hoặc liên hệ cửa hàng.', 502);
     }
-    $result = json_decode($raw, true);
-    $candidate = is_array($result) ? ($result['candidates'][0] ?? null) : null;
-    if (is_array($candidate) && ($candidate['finishReason'] ?? '') === 'MAX_TOKENS') {
-        error_log('SportZone Gemini response hit MAX_TOKENS');
-    }
-    $parts = is_array($candidate) ? ($candidate['content']['parts'] ?? []) : [];
-    $reply = '';
-    if (is_array($parts)) {
-        foreach ($parts as $part) {
-            if (is_array($part) && empty($part['thought']) && isset($part['text']) && is_string($part['text'])) {
-                $reply .= $part['text'];
-            }
-        }
-    }
-    $reply = trim(str_replace('**', '', $reply));
-    if ($reply === '') fail('Trợ lý chưa tạo được câu trả lời. Vui lòng thử lại.', 502);
-    return ['reply' => $reply];
+    return json_decode($raw, true);
 }

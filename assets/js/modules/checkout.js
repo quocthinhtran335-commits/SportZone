@@ -1,18 +1,45 @@
 // Gửi đơn hàng rồi chuyển sang trang thanh toán hoặc danh sách đơn.
 import { state, request, refresh } from './api.js';
 
-function restoreCheckoutDraft(data) {
-  const form = document.querySelector('#checkout-form');
-  if (!form) return;
+function restoreCheckoutDraft(form, data) {
   for (const name of ['name', 'phone', 'address', 'note']) {
     const control = form.elements[name];
     if (control) control.value = data[name] || '';
   }
-  const payment = [...form.querySelectorAll('[name="payment"]')].find(input => input.value === data.payment);
-  if (payment) payment.checked = true;
+  const methods = [...form.querySelectorAll('input[name="payment"]:enabled')];
+  const saved = methods.find(input => input.value === data.payment);
+  const payment = saved || methods.find(input => input.checked) || methods[0];
+  if (payment) {
+    payment.checked = true;
+    payment.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  return Boolean(saved);
 }
 
-export async function checkoutForm(data) {
+async function reloadCheckout(data) {
+  const accepted = await refresh(true).catch(() => false);
+  const form = document.querySelector('#checkout-form');
+  if (!form) return; // Giỏ trống hoặc cần đăng nhập: giữ màn hình vừa tải.
+  const confirmation = form.querySelector('[data-checkout-confirm]');
+  confirmation.checked = false;
+  let message;
+  if (!accepted) {
+    // Không cho phép gửi lại đơn với dấu giỏ cũ, kể cả khi nhấn Enter.
+    form.dataset.reloadCart = 'true';
+    confirmation.disabled = true;
+    form.querySelector('#checkout-submit-label').textContent = 'Tải lại giỏ hàng';
+    message = 'Giỏ hàng đã thay đổi nhưng chưa tải được giỏ mới. Vui lòng tải lại giỏ hàng trước khi đặt.';
+  } else if (!restoreCheckoutDraft(form, data)) {
+    const unavailable = data.payment === 'vietqr' ? 'VietQR' : 'Phương thức thanh toán đã chọn';
+    message = 'Giỏ hàng đã thay đổi. ' + unavailable + ' không còn khả dụng. Hãy kiểm tra phương thức thanh toán và tích xác nhận lại.';
+  } else {
+    message = 'Giỏ hàng đã thay đổi. Thông tin giao hàng được giữ lại, hãy kiểm tra và tích xác nhận lại.';
+  }
+  throw Object.assign(Error(message), { code: 'CART_CHANGED' });
+}
+
+export async function checkoutForm(data, { f } = {}) {
+  if (f?.dataset.reloadCart) return reloadCheckout(data);
   const expectedTotal = data.expectedTotal === '' ? data.expectedTotal : Number(data.expectedTotal);
   const payload = { ...data, key: state.checkoutKey, expectedCartFingerprint: data.expectedCartFingerprint || '', expectedTotal };
   let result;
@@ -20,15 +47,7 @@ export async function checkoutForm(data) {
     result = await request('checkout', payload);
   } catch (err) {
     if (err.code !== 'CART_CHANGED') throw err;
-    try {
-      await refresh(true);
-      restoreCheckoutDraft(data);
-    } catch {
-      // The original conflict remains the useful response if refreshing fails.
-    }
-    const changed = Error('Giỏ hàng đã thay đổi. Thông tin giao hàng được giữ lại, hãy kiểm tra và tích xác nhận lại.');
-    changed.code = 'CART_CHANGED';
-    throw changed;
+    return reloadCheckout(data);
   }
   location.href = result.payment === 'VIETQR' ? 'payment.html?order=' + encodeURIComponent(result.id) : 'orders.html';
 }
