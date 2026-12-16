@@ -1,4 +1,7 @@
 // Trạng thái dùng chung, hàm gọi API (fetch) và các tiện ích DOM/format cho Frontend.
+import { beginStateRequest, reconcileStateImages } from './product-image-state.mjs';
+
+const stateRequestSeq = new WeakMap();
 
 export function makeKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(24)), x => x.toString(16).padStart(2, '0')).join('');
@@ -74,6 +77,7 @@ export function notify(s) {
 }
 
 export async function request(action, data) {
+  const requestSeq = beginStateRequest();
   const response = await fetch(
     '../api/index.php?action=' + encodeURIComponent(action),
     data === undefined
@@ -92,10 +96,14 @@ export async function request(action, data) {
     }
     throw err;
   }
+  if (result.data && typeof result.data === 'object') {
+    stateRequestSeq.set(result.data, requestSeq);
+  }
   return result.data;
 }
 
-export function acceptState(data) {
+export function acceptState(data, requestSeq = stateRequestSeq.get(data)) {
+  reconcileStateImages(data, requestSeq);
   state.data = data;
   state.csrf = data.csrf;
   state.categories = Array.isArray(data.categories) ? data.categories : [];

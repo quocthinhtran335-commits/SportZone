@@ -1,22 +1,35 @@
 // Đồng bộ ảnh sản phẩm theo sự kiện WebSocket. Module này giữ một socket cho mỗi tab.
 import { state } from './api.js';
+import { PLACEHOLDER_IMAGE, normalizeProductImage, recordRealtimeImage } from './product-image-state.mjs';
 import { syncProductImages, validIds } from './product-image-sync.mjs';
 
-const PLACEHOLDER = 'assets/icons/product-placeholder.svg';
 let socket = null;
 let reconnectTimer = null;
 let reconnectAttempt = 0;
 let stopped = false;
 const imageRequestVersion = new Map();
 
-function websocketUrl() {
-  if (typeof window.SZ_WS_URL === 'string' && window.SZ_WS_URL.trim() !== '') return window.SZ_WS_URL.trim();
-  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${location.hostname || 'localhost'}:8081/ws`;
+export function resolveWebsocketUrl(
+  loc = location,
+  configured = typeof window !== 'undefined' ? window.SZ_WS_URL : undefined,
+) {
+  const protocol = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+  const host = loc.host || (loc.port ? `${loc.hostname || 'localhost'}:${loc.port}` : (loc.hostname || 'localhost'));
+  if (typeof configured === 'string' && configured.trim() !== '') {
+    const raw = configured.trim();
+    if (/^wss?:\/\//i.test(raw)) return raw;
+    if (raw.startsWith('/')) return `${protocol}//${host}${raw}`;
+  }
+  const hostname = (loc.hostname || 'localhost').toLowerCase();
+  const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+  if (loc.protocol === 'http:' && isLoopback) {
+    return `ws://${hostname === '::1' ? '[::1]' : hostname}:8081/ws`;
+  }
+  return `${protocol}//${host}/ws`;
 }
 
-function normalizeImage(image) {
-  return typeof image === 'string' && image.trim() !== '' ? image.trim() : PLACEHOLDER;
+function websocketUrl() {
+  return resolveWebsocketUrl();
 }
 
 function nextImageVersion(productId) {
@@ -30,7 +43,7 @@ function isCurrentImageVersion(productId, version) {
 }
 
 function publicUrl(image) {
-  const path = normalizeImage(image);
+  const path = normalizeProductImage(image);
   const relative = /^(?:images|assets)\//.test(path) ? `../${path}` : path;
   return new URL(relative, document.baseURI).href;
 }
@@ -45,8 +58,10 @@ function domProductIds() {
 }
 
 function setStateImage(productId, image) {
+  const normalized = normalizeProductImage(image);
+  recordRealtimeImage(productId, normalized);
   const update = item => {
-    if (item && Number(item.productId) === productId) item.image = image;
+    if (item && Number(item.productId) === productId) item.image = normalized;
   };
   (Array.isArray(state.products) ? state.products : []).forEach(update);
   (Array.isArray(state.cart) ? state.cart : []).forEach(update);
@@ -70,7 +85,7 @@ function applyDomImage(productId, image) {
 
 function applyImage(productId, image, version) {
   if (!isCurrentImageVersion(productId, version)) return;
-  const normalized = normalizeImage(image);
+  const normalized = normalizeProductImage(image);
   setStateImage(productId, normalized);
   applyDomImage(productId, normalized);
 }
@@ -80,7 +95,7 @@ function loadImage(productId, image, version) {
   const url = publicUrl(image);
   const preload = new Image();
   preload.onload = () => applyImage(productId, image, version);
-  preload.onerror = () => applyImage(productId, PLACEHOLDER, version);
+  preload.onerror = () => applyImage(productId, PLACEHOLDER_IMAGE, version);
   preload.src = url;
 }
 
