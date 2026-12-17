@@ -172,13 +172,13 @@ export function home() {
         <a class="btn" href="basketball-shoes.html">Lên sân cùng SportZone<i class="arr" aria-hidden="true"></i></a>
       </div>
     </section>
-    <section class="newsletter">
+    <section class="newsletter hidden" data-offer-card>
       <div>
         <div class="eyebrow">A little boost for your next move</div>
-        <h2>Thêm động lực. Bớt 10%.</h2>
-        <p>Dùng mã khi thanh toán · Giảm tối đa 200.000đ · Áp dụng theo điều kiện ưu đãi.</p>
+        <h2 data-offer-benefit></h2>
+        <p data-offer-terms></p>
       </div>
-      <button class="code" data-action="copy-code">SPORT10<i class="arr" aria-hidden="true"></i></button>
+      <button class="code" data-action="copy-code"><span data-offer-code></span><i class="arr" aria-hidden="true"></i></button>
     </section>
   `;
 }
@@ -402,7 +402,7 @@ export function info() {
     return title('Kết nối với SportZone') + `<div class="shopping"><div><h2>Chúng mình luôn lắng nghe.</h2><p class="muted" style="margin-top:20px">Bạn cần chọn size, tìm trang bị hoặc góp ý về trải nghiệm mua sắm? Để lại nội dung bên cạnh.</p><div class="notice">Yêu cầu sẽ được lưu và hiển thị cho quản trị viên cửa hàng.</div></div><form class="panel" id="contact-form">${field('Họ và tên', 'name')}${field('Email', 'email', 'email')}<label class="field">Nội dung<textarea name="message" required minlength="10" maxlength="1000"></textarea></label><button class="btn">Gửi yêu cầu<i class="arr" aria-hidden="true"></i></button></form></div>`;
   }
   if (state.page === 'services.html') {
-    return title('Giao hàng & đổi trả') + '<div class="text-page"><h2>01. Giao hàng</h2><p>Phí giao hàng là 30.000đ; miễn phí với đơn từ 1.000.000đ hoặc mã FREESHIP. Đơn được lưu tại cửa hàng và xử lý bởi quản trị viên; chưa tích hợp tự động với đơn vị vận chuyển.</p><h2>02. Đổi trả</h2><p>Chính sách mẫu: tiếp nhận yêu cầu đổi trả trong 7 ngày, sản phẩm chưa sử dụng, còn nhãn và phụ kiện. Vui lòng dùng trang liên hệ để gửi yêu cầu.</p><h2>03. Mã giảm giá</h2><p>SPORT10 giảm 10%, tối đa 200.000đ. FREESHIP miễn phí vận chuyển. Mỗi đơn sử dụng một mã.</p><h2>04. Tài khoản và dữ liệu</h2><p>Tài khoản, giỏ hàng khi đăng nhập, đơn hàng và đánh giá được lưu tại cửa hàng. Đăng nhập cùng tài khoản để xem dữ liệu trên thiết bị khác.</p><a class="btn" href="contact.html">Liên hệ hỗ trợ<i class="arr" aria-hidden="true"></i></a></div>';
+    return title('Giao hàng & đổi trả') + '<div class="text-page"><h2>01. Giao hàng</h2><p>Phí giao hàng là 30.000đ; miễn phí với đơn từ 1.000.000đ. Đơn được lưu tại cửa hàng và xử lý bởi quản trị viên; chưa tích hợp tự động với đơn vị vận chuyển.</p><h2>02. Đổi trả</h2><p>Chính sách mẫu: tiếp nhận yêu cầu đổi trả trong 7 ngày, sản phẩm chưa sử dụng, còn nhãn và phụ kiện. Vui lòng dùng trang liên hệ để gửi yêu cầu.</p><h2>03. Mã giảm giá</h2><p><span data-offer-policy></span> Mỗi đơn sử dụng một mã theo điều kiện áp dụng.</p><h2>04. Tài khoản và dữ liệu</h2><p>Tài khoản, giỏ hàng khi đăng nhập, đơn hàng và đánh giá được lưu tại cửa hàng. Đăng nhập cùng tài khoản để xem dữ liệu trên thiết bị khác.</p><a class="btn" href="contact.html">Liên hệ hỗ trợ<i class="arr" aria-hidden="true"></i></a></div>';
   }
   return title('Vận động theo cách của bạn.') + '<div class="editorial"><div class="media"><img src="assets/img/hero.jpg" alt="Chạy bộ cùng cộng đồng"></div><div class="copy"><div class="eyebrow">Our story</div><h2>Đam mê không<br>có vạch đích.</h2><p>SportZone là dự án cửa hàng thể thao dành cho những ai tìm thấy niềm vui trong chuyển động. Từ chạy bộ, bóng rổ đến cầu lông, mỗi danh mục là một lời mời bắt đầu.</p><a class="btn" href="products.html">Tìm trang bị của bạn<i class="arr" aria-hidden="true"></i></a></div></div><div class="text-page"><h2>Rõ ràng trong từng lựa chọn.</h2><p>Danh mục giữ lại dữ liệu sản phẩm từ dự án gốc. Giá và size mang tính tham khảo học tập. Đây không phải website đại diện chính thức của các thương hiệu.</p></div>';
 }

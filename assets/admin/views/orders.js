@@ -1,5 +1,6 @@
 // Chức năng 14 — Đơn hàng và thanh toán. Thao tác chi tiết nằm trong ngăn bên (order-detail.js).
-import { api, html, mount, $, toast, confirmBox, openDialog, textarea, money, num, dt, vnToday, table, pager, tabs, field, select, badge, orderBadge, payBadge, shipBadge, METHOD_LABEL, ORDER_LABEL, PAY_LABEL, SHIP_LABEL, debounce } from '../core.js';
+import { api, html, mount, $, toast, confirmBox, openDialog, textarea, money, num, dt, vnToday, table, pager, tabs, field, select, badge, orderBadge, payBadge, shipBadge, METHOD_LABEL, ORDER_LABEL, PAY_LABEL, SHIP_LABEL } from '../core.js';
+import { loadRegion, exportLink } from '../load-region.js';
 import { openOrder } from './order-detail.js';
 
 const STATUS_TABS = ['', 'PENDING', 'PROCESSING', 'SHIPPING', 'DELIVERED', 'CANCELLED', 'RETURNED'];
@@ -17,7 +18,6 @@ export default {
       page: 1, q: params.get('q') || '', status: pick(params.get('status') || '', STATUS_TABS), pay: pick(params.get('pay') || '', ['PENDING', 'SUCCESS', 'FAILED', 'CANCELLED']),
       method: pick(params.get('method') || '', Object.keys(METHOD_LABEL)), ship: pick(params.get('ship') || '', Object.keys(SHIP_LABEL)), from: '', to: '',
     };
-    let data, retData;
     mount(root, html`<div id="od-returns"></div><div class="panel"><div id="od-filters"></div><div id="od-tabs"></div><div id="od-list"></div></div>`);
     const list = $('#od-list', root);
 
@@ -30,21 +30,14 @@ export default {
         ${field('Từ ngày', 'from', { type: 'date', value: st.from, attrs: `max="${vnToday()}"` })}
         ${field('Đến ngày', 'to', { type: 'date', value: st.to, attrs: `max="${vnToday()}"` })}</div>
         <div class="filters" style="margin-bottom:12px"><span class="muted small">Xuất dữ liệu (khoảng ngày bên trên, mặc định 30 ngày gần nhất):</span>
-        <a class="btn sm" id="od-csv-o" href="#" download>Đơn hàng theo ngày tạo (CSV)</a><a class="btn sm" id="od-csv-p" href="#" download>Thanh toán theo ngày tạo (CSV)</a></div>`);
-      csv();
+        <a class="btn sm" id="od-csv-o" role="link" aria-disabled="true" download>Đơn hàng theo ngày tạo (CSV)</a><a class="btn sm" id="od-csv-p" role="link" aria-disabled="true" download>Thanh toán theo ngày tạo (CSV)</a></div>`);
     }
-    function csv() {
-      const r = { from: st.from || vnToday(-29), to: st.to || vnToday() };
-      const a = $('#od-csv-o', root), b = $('#od-csv-p', root);
-      if (a) a.href = api.url('export', { type: 'orders', ...r });
-      if (b) b.href = api.url('export', { type: 'payments', ...r });
+    function csv(range) {
+      exportLink($('#od-csv-o', root), 'orders', range);
+      exportLink($('#od-csv-p', root), 'payments', range);
     }
-    async function loadReturns() {
-      try { retData = await api.get('returns'); } catch { retData = { rows: [] }; }
-      drawReturns();
-    }
-    function drawReturns() {
-      const rows = retData?.rows || [];
+    const loadReturns = loadRegion($('#od-returns', root), 'returns', drawReturns);
+    function drawReturns({ rows }) {
       mount($('#od-returns', root), html`<div class="panel" style="margin-bottom:16px;${rows.length ? 'border-color:#e3c96a;background:linear-gradient(180deg,#fffbe9,#fff)' : ''}">
         <div class="panel-head"><h2>Yêu cầu hoàn hàng (${rows.length})</h2></div>
         ${rows.length ? rows.map(r => {
@@ -66,15 +59,18 @@ export default {
         }) : html`<p class="muted">Chưa có yêu cầu hoàn hàng nào đang chờ.</p>`}
       </div>`);
     }
-    async function load() {
-      list.classList.add('loading');
-      try { data = await api.get('orders', st); }
-      catch (e) { mount(list, html`<div class="notice bad" role="alert">${e.message}</div>`); list.classList.remove('loading'); return; }
-      list.classList.remove('loading'); draw();
+    const fetchList = loadRegion(list, 'orders', draw, ({ status, from, to }) => {
+      csv(null);
+      drawTabs(status);
+      if (from > vnToday() || to > vnToday() || (from && to && from > to)) return 'Khoảng ngày không hợp lệ.';
+    });
+    const load = delay => fetchList(st, delay);
+    function drawTabs(status, c) {
+      const all = c && Object.values(c).reduce((s, n) => s + n, 0);
+      mount($('#od-tabs', root), tabs(STATUS_TABS.map(v => ({ v, label: v ? ORDER_LABEL[v] : 'Tất cả', count: c && (v ? c[v] || 0 : all) })), status, 'data-status'));
     }
-    function draw() {
-      const c = data.counts, all = Object.values(c).reduce((s, n) => s + n, 0);
-      mount($('#od-tabs', root), tabs(STATUS_TABS.map(v => ({ v, label: v ? ORDER_LABEL[v] : 'Tất cả', count: v ? c[v] || 0 : all })), st.status, 'data-status'));
+    function draw(data, { status, from, to }) {
+      drawTabs(status, data.counts);
       mount(list, html`${table([
         { h: 'Đơn hàng', cell: o => html`<a href="#" class="mono" data-open="${o.order_code}"><strong>${o.order_code}</strong></a><span class="sub nowrap">${dt(o.created_at)}</span>` },
         { h: 'Khách hàng', cell: o => html`${o.recipient_name}<span class="sub">${o.recipient_phone}</span>` },
@@ -84,6 +80,8 @@ export default {
         { h: 'Vận chuyển', cell: o => html`${shipBadge(o.shipping_status)}${o.carrier_name ? html`<span class="sub">${o.carrier_name}${o.tracking_number ? ' · ' + o.tracking_number : ''}</span>` : ''}` },
         { h: '', cls: 'num', cell: o => html`<button class="btn sm" data-open="${o.order_code}">Xử lý</button>` },
       ], data.rows, { empty: 'Không có đơn hàng phù hợp.', emptyHint: html`<p>Thử bỏ bớt bộ lọc hoặc đổi từ khóa.</p>` })}${pager(data)}`);
+      const range = { from: from || vnToday(-29), to: to || vnToday() };
+      if (range.from <= range.to) csv(range);
     }
 
     root.addEventListener('click', async e => {
@@ -110,14 +108,19 @@ export default {
       const p = e.target.closest('[data-page]'); if (p) { st.page = Number(p.dataset.page); return load(); }
       const o = e.target.closest('[data-open]'); if (o) { e.preventDefault(); openOrder(o.dataset.open, { onChange: () => { load(); loadReturns(); refreshBadges(); } }); }
     });
-    const reload = debounce(() => { st.page = 1; load(); }, 300);
-    root.addEventListener('input', e => { if (e.target.name === 'q' && e.target.closest('.filters')) { st.q = e.target.value.trim(); reload(); } });
-    root.addEventListener('change', e => {
-      const n = e.target.name; if (!e.target.closest('.filters') || !['pay', 'method', 'ship', 'from', 'to'].includes(n)) return;
-      st[n] = e.target.value;
-      if (st.from && st.to && st.from > st.to) { [st.from, st.to] = [st.to, st.from]; filters(); }
-      csv(); st.page = 1; load();
+    const reload = () => { st.page = 1; load(300); };
+    function changeFilter(e) {
+      const { name, value } = e.target;
+      if (!['pay', 'method', 'ship', 'from', 'to'].includes(name) || st[name] === value) return;
+      st[name] = value;
+      st.page = 1; load();
+    }
+    const controls = $('#od-filters', root);
+    controls.addEventListener('input', e => {
+      if (e.target.name === 'q') { st.q = e.target.value.trim(); reload(); }
+      else changeFilter(e);
     });
+    controls.addEventListener('change', changeFilter);
     filters(); loadReturns(); await load();
   },
 };

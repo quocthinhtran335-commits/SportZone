@@ -1,5 +1,6 @@
 // Chức năng 19 — Số lượng hàng còn lại. Máy chủ chỉ ghi biến động nếu số lượng trên sổ kho thay đổi.
-import { api, html, raw, mount, $, openDialog, toast, money, num, dt, table, pager, tabs, field, textarea, select, catOptions, meta, thumb, badge, debounce, uid } from '../core.js';
+import { api, html, raw, mount, $, openDialog, toast, money, num, dt, table, pager, tabs, field, textarea, select, catOptions, meta, thumb, badge, uid } from '../core.js';
+import { loadRegion } from '../load-region.js';
 
 const FILTERS = [['', 'Tất cả'], ['out', 'Hết hàng'], ['low', 'Sắp hết'], ['ok', 'Còn đủ'], ['inactive', 'Ngừng bán'], ['mismatch', 'Lệch sổ kho']];
 const TYPE_LABEL = { OPENING: 'Tồn đầu kỳ', RECEIPT: 'Nhập kho', SALE: 'Bán hàng', CANCEL: 'Hoàn kho (hủy đơn)', RETURN: 'Khách trả hàng', ADJUSTMENT: 'Điều chỉnh kiểm kê' };
@@ -20,13 +21,16 @@ export default {
       ${select('Sắp xếp', 'sort', [['stock_asc', 'Tồn ít → nhiều'], ['stock_desc', 'Tồn nhiều → ít'], ['name', 'Tên sản phẩm']], 'stock_asc')}
     </div><div id="iv-tabs"></div></div>`.s;
 
-    async function load() {
-      list.classList.add('loading');
-      try { data = await api.get('inventory', { page: st.page, q: st.q, category: st.category, brand: st.brand, filter: st.filter, low: st.low, sort: st.sort }); }
-      catch (e) { mount(list, html`<div class="notice bad" role="alert">${e.message}</div>`); list.classList.remove('loading'); return; }
-      list.classList.remove('loading'); draw();
+    const fetchList = loadRegion(list, 'inventory', draw, ({ filter }) => {
+      kpi.textContent = '';
+      drawTabs(filter);
+    });
+    const load = delay => fetchList(st, delay);
+    function drawTabs(filter, counts = {}) {
+      mount($('#iv-tabs', root), tabs(FILTERS.map(([v, label]) => ({ v, label, count: counts[v] })), filter, 'data-filter'));
     }
-    function draw() {
+    function draw(result, { filter, low }) {
+      data = result;
       const s = data.summary;
       mount(kpi, html`<div class="kpis six">
         <div class="kpi"><span>Biến thể đang bán</span><strong>${num(s.variants)}</strong></div>
@@ -34,12 +38,11 @@ export default {
         <div class="kpi"><span>Giá trị tồn (theo giá bán)</span><strong>${money(s.value)}</strong><small>Không phải giá vốn</small></div>
         <div class="kpi"><span>Hết hàng</span><strong>${num(s.out)}</strong><small>Khách không đặt được</small></div>
       </div>`);
-      const counts = { out: s.out, low: s.low, mismatch: s.mismatch };
-      mount($('#iv-tabs', root), tabs(FILTERS.map(([v, label]) => ({ v, label, count: counts[v] })), st.filter, 'data-filter'));
+      drawTabs(filter, { out: s.out, low: s.low, mismatch: s.mismatch });
       mount(list, html`${table([
         { h: 'Sản phẩm', cell: r => html`<div class="cellrow">${thumb(r.image, r.product_name)}<div><span class="name">${r.product_name}</span><span class="sub">${r.size}${r.color !== 'DEFAULT' ? ' / ' + r.color : ''} · <span class="mono">${r.sku}</span></span></div></div>` },
         { h: 'Danh mục', cell: r => html`<span class="clip">${r.category_name || '—'}</span><span class="sub">${r.brand_name || ''}</span>` },
-        { h: 'Còn lại', cls: 'num', cell: r => html`<strong>${num(r.stock_quantity)}</strong>${stockBadge(r, st.low)}` },
+        { h: 'Còn lại', cls: 'num', cell: r => html`<strong>${num(r.stock_quantity)}</strong>${stockBadge(r, low)}` },
         { h: 'Bán 30 ngày', cls: 'num', cell: r => num(r.sold_30d) },
         { h: 'Giá bán', cls: 'num', cell: r => money(r.price) },
         { h: '', cls: 'num', cell: r => html`<div class="actions"><button class="btn sm primary" data-act="receipt" data-id="${r.variant_id}">Nhập kho</button><button class="btn sm" data-act="count" data-id="${r.variant_id}">Kiểm kê</button><button class="btn sm ghost" data-act="history" data-id="${r.variant_id}">Lịch sử</button></div>` },
@@ -104,7 +107,7 @@ export default {
       const r = byId(b.dataset.id); if (!r) return;
       try { if (b.dataset.act === 'history') await history(r); else stockDialog(r, b.dataset.act); } catch (err) { toast(err.message, 'bad'); }
     });
-    const reload = debounce(() => { st.page = 1; load(); }, 300);
+    const reload = () => { st.page = 1; load(300); };
     root.addEventListener('input', e => { if (e.target.name === 'q') { st.q = e.target.value.trim(); reload(); } if (e.target.name === 'low') { st.low = Math.max(0, Number(e.target.value) || 0); reload(); } });
     root.addEventListener('change', e => { const n = e.target.name; if (['category', 'brand', 'sort'].includes(n)) { st[n] = e.target.value; st.page = 1; load(); } });
     await load();

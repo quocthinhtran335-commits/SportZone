@@ -1,5 +1,6 @@
 // Chức năng 17 — Cập nhật trạng thái vận chuyển. Quy tắc chuyển trạng thái do máy chủ quyết định (field `next`).
 import { api, html, mount, $, toast, money, num, dt, table, tabs, orderBadge, shipBadge, payBadge, METHOD_LABEL, SHIP_ACTION } from '../core.js';
+import { loadRegion } from '../load-region.js';
 import { openOrder, shipDialog } from './order-detail.js';
 
 const STAGES = [
@@ -17,16 +18,19 @@ export default {
     mount(root, html`<div id="sh-tabs"></div><div class="panel"><div id="sh-info"></div><div id="sh-list"></div></div>`);
     const list = $('#sh-list', root);
 
-    async function load() {
-      list.classList.add('loading');
-      try { data = await api.get('shipments', { stage: st.stage }); }
-      catch (e) { mount(list, html`<div class="notice bad" role="alert">${e.message}</div>`); list.classList.remove('loading'); return; }
-      list.classList.remove('loading'); draw();
+    const fetchList = loadRegion(list, 'shipments', draw, ({ stage }) => {
+      $('#sh-info', root).textContent = '';
+      drawTabs(stage);
+    });
+    const load = () => fetchList(st);
+    function drawTabs(stage, counts = {}) {
+      mount($('#sh-tabs', root), tabs(STAGES.map(([v, label]) => ({ v, label, count: counts[v] })), stage, 'data-stage'));
     }
-    function draw() {
-      mount($('#sh-tabs', root), tabs(STAGES.map(([v, label]) => ({ v, label, count: data.counts[v] })), st.stage, 'data-stage'));
-      const info = STAGES.find(s => s[0] === st.stage)[2];
-      mount($('#sh-info', root), html`<p class="muted" style="margin-bottom:12px">${info}${st.stage === 'prepare' && data.pendingConfirm ? html` Còn <a href="#/orders?status=PENDING">${num(data.pendingConfirm)} đơn chờ xác nhận</a> chưa vào bước này.` : ''}</p>`);
+    function draw(result, { stage }) {
+      data = result;
+      drawTabs(stage, data.counts);
+      const info = STAGES.find(s => s[0] === stage)[2];
+      mount($('#sh-info', root), html`<p class="muted" style="margin-bottom:12px">${info}${stage === 'prepare' && data.pendingConfirm ? html` Còn <a href="#/orders?status=PENDING">${num(data.pendingConfirm)} đơn chờ xác nhận</a> chưa vào bước này.` : ''}</p>`);
       mount(list, table([
         { h: 'Đơn hàng', cell: o => html`<a href="#" class="mono" data-open="${o.order_code}"><strong>${o.order_code}</strong></a><span class="sub nowrap">${dt(o.created_at)}</span>` },
         { h: 'Người nhận', cell: o => html`${o.recipient_name}<span class="sub">${o.recipient_phone}</span><span class="sub clip" style="max-width:260px" title="${o.shipping_address}">${o.shipping_address}</span>` },

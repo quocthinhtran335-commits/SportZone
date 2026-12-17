@@ -104,7 +104,7 @@ function a_order_cancel(array $d, array $admin): array {
 function a_pay_confirm(array $d, array $admin): array {
     require_admin_actor($admin);
     $pid = num_in($d, 'paymentId', 1, PHP_INT_MAX, 'Thanh toán');
-    $amount = num_in($d, 'amount', 0, 2000000000, 'Số tiền đã nhận');
+    $amount = num_in($d, 'amount', 0, PAYMENT_MAX_VND, 'Số tiền đã nhận');
     $txn = str_opt($d, 'transactionId', 100, 'Mã giao dịch');
     if ($txn !== null && !preg_match('/^[A-Za-z0-9._\-\/]{3,100}$/', $txn)) fail('Mã giao dịch chỉ gồm chữ không dấu, số và các ký tự . _ - / (3–100 ký tự).');
     $first = one('SELECT order_id FROM Payments WHERE payment_id=?', [$pid]);
@@ -240,7 +240,7 @@ function a_payos_reconcile(array $d, array $admin): array {
 function a_refund_create(array $d, array $admin): array {
     require_admin_actor($admin);
     $pid = num_in($d, 'paymentId', 1, PHP_INT_MAX, 'Thanh toán');
-    $amount = num_in($d, 'amount', 1, 2000000000, 'Số tiền hoàn');
+    $amount = num_in($d, 'amount', 1, PAYMENT_MAX_VND, 'Số tiền hoàn');
     $method = enum_in($d, 'method', ['ORIGINAL_PAYMENT', 'BANK_TRANSFER', 'CASH'], 'Hình thức hoàn tiền');
     $reason = str_in($d, 'reason', 400, 3, 'Lý do hoàn tiền');
     $key = str_in($d, 'key', 80, 16, 'Mã yêu cầu');

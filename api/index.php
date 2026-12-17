@@ -65,7 +65,8 @@ try {
             echo json_encode(['ok'=>true,'data'=>order_track(strval_input($d,'id',40),account())],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR); exit;
         default: fail('Chức năng không tồn tại.',404);
     }
-    echo json_encode(['ok'=>true,'data'=>state()],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
+    // Sau đăng nhập, trang đích còn cần thông báo các dòng bị bỏ qua khi gộp giỏ.
+    echo json_encode(['ok'=>true,'data'=>state($action !== 'login')],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
 } catch(Throwable $e) {
     $code='';
     if($e instanceof RuntimeException && !($e instanceof PDOException) && $e->getCode()>=400 && $e->getCode()<500) { $status=$e->getCode(); $message=$e->getMessage(); if($e instanceof ApiError) $code=$e->apiCode; }

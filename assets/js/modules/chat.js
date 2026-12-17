@@ -15,22 +15,41 @@ export function initChat() {
   const input = root.querySelector('input');
   const messages = root.querySelector('.sz-chat-messages');
 
-  let historyLoaded = false;
-  async function loadHistory() {
-    if (historyLoaded) return;
+  const submit = form.querySelector('button');
+  const greeting = messages.firstElementChild;
+  let historyLoaded = false, historyLoading = false, waitingHistory = null;
+
+  // Lịch sử có thể chứa cả tin vừa gửi; đợi ID từ POST để loại trùng trước khi chèn.
+  function prependHistory() {
+    if (submit.disabled || !waitingHistory) return;
+    const seen = new Set([...messages.querySelectorAll('[data-message-id]')].map(b => b.dataset.messageId));
+    const fragment = document.createDocumentFragment();
+    for (const m of waitingHistory) {
+      const id = String(m.id ?? '');
+      if (id && seen.has(id)) continue;
+      const b = document.createElement('div');
+      b.className = 'sz-chat-bubble ' + (m.sender === 'USER' ? 'user' : 'bot');
+      b.textContent = m.message;
+      if (id) { b.dataset.messageId = id; seen.add(id); }
+      fragment.append(b);
+    }
+    greeting.after(fragment);
+    waitingHistory = null;
     historyLoaded = true;
+    messages.scrollTop = messages.scrollHeight;
+  }
+
+  async function loadHistory() {
+    if (historyLoaded || historyLoading || waitingHistory) return;
+    historyLoading = true;
     try {
       const r = await fetch('../api/chat.php?history=1', { credentials: 'same-origin', cache: 'no-store' });
       const j = await r.json();
-      if (!j.ok || !j.data) return;
-      for (const m of j.data.messages || []) {
-        const b = document.createElement('div');
-        b.className = 'sz-chat-bubble ' + (m.sender === 'USER' ? 'user' : 'bot');
-        b.textContent = m.message;
-        messages.append(b);
-      }
-      messages.scrollTop = messages.scrollHeight;
-    } catch { /* bỏ qua nếu chưa tải được lịch sử */ }
+      if (!r.ok || !j.ok || !Array.isArray(j.data?.messages)) return;
+      waitingHistory = j.data.messages;
+      prependHistory();
+    } catch { /* Mở lại khung chat sẽ thử lại. */ }
+    finally { historyLoading = false; }
   }
 
   const toggle = open => {
@@ -44,7 +63,7 @@ export function initChat() {
   form.addEventListener('submit', async e => {
     e.preventDefault();
     const message = input.value.trim();
-    if (!message) return;
+    if (!message || submit.disabled) return;
     input.value = '';
     const userBubble = document.createElement('div');
     userBubble.className = 'sz-chat-bubble user';
@@ -55,7 +74,7 @@ export function initChat() {
     pending.textContent = 'Đang tìm thông tin…';
     messages.append(pending);
     messages.scrollTop = messages.scrollHeight;
-    form.querySelector('button').disabled = true;
+    submit.disabled = true;
     try {
       const response = await fetch('../api/chat.php', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
@@ -64,13 +83,16 @@ export function initChat() {
       });
       const result = await response.json();
       if (!response.ok || !result.ok) throw Error(result.error || 'Chưa thể trả lời lúc này.');
+      if (result.data.userMessageId) userBubble.dataset.messageId = result.data.userMessageId;
+      if (result.data.replyMessageId) pending.dataset.messageId = result.data.replyMessageId;
       pending.textContent = result.data.reply;
       pending.classList.remove('pending');
     } catch (err) {
       pending.textContent = err.message;
       pending.classList.remove('pending');
     } finally {
-      form.querySelector('button').disabled = false;
+      submit.disabled = false;
+      prependHistory();
       messages.scrollTop = messages.scrollHeight;
       input.focus();
     }

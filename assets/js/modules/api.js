@@ -40,7 +40,11 @@ export const state = {
 };
 
 let renderHook = () => {};
-export function setRenderHook(fn) { renderHook = fn; }
+let offersHook = () => {};
+export function setRenderHook(fn, syncOffers = () => {}) {
+  renderHook = fn;
+  offersHook = syncOffers;
+}
 
 export const $ = s => document.querySelector(s);
 export const esc = (s = '') => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -146,6 +150,7 @@ export function acceptState(data, requestSeq = stateRequestSeq.get(data)) {
     state.coupon = data.coupon;
     window.stateData = data;
     paintProductImages(changedImages);
+    offersHook();
     if (stateRequestSeq.has(data)) latestAcceptedStateRequest = effectiveSeq;
     return true;
   } finally {

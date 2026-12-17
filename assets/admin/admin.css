@@ -80,7 +80,7 @@ main{padding:24px 32px 64px;min-width:0;outline:0}
 .btn.danger.solid{background:var(--bad);border-color:var(--bad);color:#fff}
 .btn.ghost{border-color:transparent;background:transparent;color:var(--moss)}
 .btn.ghost:hover:not(:disabled){background:var(--wash);border-color:transparent}
-#rc-csv[aria-disabled="true"]{opacity:.55;pointer-events:none}
+.btn[download][aria-disabled="true"]{opacity:.55;pointer-events:none}
 .btn.sm{min-height:32px;padding:0 11px;font-size:13px;border-radius:8px}
 .btn svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8}
 .field{display:flex;flex-direction:column;gap:5px;min-width:0}

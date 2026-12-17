@@ -22,7 +22,7 @@ def state(size, total, *, vietqr=True, bank=True, empty=False):
     }
 
 
-def check_conflict(browser, method, *, total=125000, vietqr=True, bank=True, offline=False, empty=False):
+def check_conflict(browser, method, *, total=125000, vietqr=True, bank=True, offline=False, empty=False, coupon=False):
     page = browser.new_page()
     errors, actions, orders = [], [], []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -47,10 +47,13 @@ def check_conflict(browser, method, *, total=125000, vietqr=True, bank=True, off
             if offline and actions.count('state') == 2:
                 return route.abort('internetdisconnected')
             data = state(43, total, vietqr=vietqr, bank=bank, empty=empty) if orders else state(42, 125000)
+            if coupon and not orders:
+                data['coupon'] = 'FLASH'
+                data['totals'].update(sub=total, discount=total-125000)
         elif action == 'checkout':
             orders.append(route.request.post_data_json)
             if len(orders) == 1:
-                return route.fulfill(status=409, json={'ok': False, 'code': 'CART_CHANGED', 'error': 'Giỏ đã đổi'})
+                return route.fulfill(status=409, json={'ok': False, 'code': 'CART_CHANGED', 'error': 'Mã giảm giá đã hết lượt sử dụng.' if coupon else 'Giỏ đã đổi'})
             data = {'id': 'TEST', 'payment': orders[-1]['payment'].upper()}
         else:
             raise AssertionError(action)
@@ -69,6 +72,10 @@ def check_conflict(browser, method, *, total=125000, vietqr=True, bank=True, off
     confirm.check()
     submit.click()
 
+    if coupon:
+        expect(form.locator('#form-error')).to_contain_text('Mã giảm giá đã hết lượt sử dụng.')
+        expect(page.locator('#coupon-form input[name=code]')).to_have_value('')
+        assert len(orders) == 1, 'Không tự gửi lại khi tổng tiền tăng'
     if offline:
         expect(form.locator('#form-error')).to_contain_text('chưa tải được')
         expect(confirm).not_to_be_checked()
@@ -123,7 +130,7 @@ def check_conflict(browser, method, *, total=125000, vietqr=True, bank=True, off
 if __name__ == '__main__':
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv('CHROMIUM_PATH'))
-        for method, options in [('vietqr', {}), ('vietqr', {'total': 135000}), ('cod', {}), ('bank', {}), ('bank', {'bank': False}),
+        for method, options in [('vietqr', {}), ('vietqr', {'total': 135000}), ('cod', {}), ('cod', {'coupon': True, 'total': 150000}), ('bank', {}), ('bank', {'bank': False}),
                                 ('vietqr', {'vietqr': False}), ('vietqr', {'offline': True}), ('vietqr', {'empty': True, 'total': 0})]:
             check_conflict(browser, method, **options)
             print('PASS: checkout 409', method, options)

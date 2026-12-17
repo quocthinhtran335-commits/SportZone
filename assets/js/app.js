@@ -5,7 +5,7 @@ import { cats, home, catalog, filter, detail, updateVariant, wishlistPage, info,
 import { cartPage, checkout, orders, cartClickHandlers, cartFormHandlers } from './modules/cart.js';
 import { chatWidget, initChat } from './modules/chat.js';
 import { header, footer } from './modules/layout.js';
-import { uiClickHandlers } from './modules/ui.js';
+import { uiClickHandlers, syncOffers } from './modules/ui.js';
 import { wishlistClickHandlers } from './modules/wishlist.js';
 import { orderClickHandlers, orderLockedClickHandlers, returnForm } from './modules/orders.js';
 import { reviewForm } from './modules/reviews.js';
@@ -60,11 +60,12 @@ function render() {
     if (normalizePage(a.getAttribute('href')) === p) a.classList.add('active');
   });
   if (p === 'payment.html' && typeof window.initPaymentPage === 'function') window.initPaymentPage();
+  syncOffers();
   initChat();
   initRealtime();
 }
 
-setRenderHook(render);
+setRenderHook(render, syncOffers);
 
 document.addEventListener('input', e => { if (e.target.id === 'filter-q') filter(); });
 document.addEventListener('change', e => {

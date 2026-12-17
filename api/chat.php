@@ -58,14 +58,16 @@ function chat_session(bool $create): ?int {
     $_SESSION['chat_session_id'] = $sid;
     return $sid;
 }
-function chat_store(int $sid, string $sender, string $message): void {
+function chat_store(int $sid, string $sender, string $message): string {
     query('INSERT INTO Chat_Messages (session_id, sender_type, message) VALUES (?,?,?)', [$sid, $sender, $message]);
+    $id = (string)db()->lastInsertId();
     query('UPDATE Chat_Sessions SET updated_at=UTC_TIMESTAMP() WHERE session_id=?', [$sid]);
+    return $id;
 }
 function chat_fetch_history(int $sid, int $limit = 200): array {
     $limit = max(1, min(500, $limit));
     $rows = query(
-        "SELECT sender_type, message, created_at
+        "SELECT message_id, sender_type, message, created_at
          FROM (
              SELECT message_id, sender_type, message, created_at
              FROM Chat_Messages
@@ -77,6 +79,7 @@ function chat_fetch_history(int $sid, int $limit = 200): array {
         [$sid]
     )->fetchAll();
     return array_map(static fn(array $m): array => [
+        'id' => (string)$m['message_id'],
         'sender' => $m['sender_type'],
         'message' => $m['message'],
         'created_at' => str_replace(' ', 'T', (string)$m['created_at']) . 'Z',
@@ -91,12 +94,11 @@ function chat_handle_post(array $data, ?callable $responder = null): array {
     throttle('chat-ip-hour', $ip, 60, 60);
     throttle('chat-user-hour', $actor, 50, 60);
     $sid = chat_session(true);
-    if ($sid !== null) {
-        chat_store($sid, 'USER', $text);
-    }
+    $userMessageId = $sid !== null ? chat_store($sid, 'USER', $text) : null;
     $result = $responder ? $responder($data) : sportzone_chat($data, true);
     if ($sid !== null && isset($result['reply']) && is_string($result['reply'])) {
-        chat_store($sid, 'AI', $result['reply']);
+        $result['userMessageId'] = $userMessageId;
+        $result['replyMessageId'] = chat_store($sid, 'AI', $result['reply']);
     }
     return $result;
 }

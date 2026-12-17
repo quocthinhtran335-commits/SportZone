@@ -8,6 +8,8 @@ $config = [
     'db_password' => getenv('DB_PASSWORD') ?: '',
     // Dùng để tạo liên kết tuyệt đối trong email; không dựng từ Host header để tránh link poisoning.
     'app_url' => rtrim(getenv('APP_URL') ?: 'http://localhost/SportZone', '/'),
+    // Chỉ quảng bá các mã công khai này. Đặt chuỗi rỗng trong config.local.php để tắt.
+    'public_coupon_codes' => 'SPORT10,FREESHIP',
     'gemini_api_key' => getenv('GEMINI_API_KEY') ?: '',
     // Chỉ bật sau khi đã nhập tài khoản ngân hàng của cửa hàng.
     'bank' => ['enabled' => false, 'name' => '', 'account' => '', 'owner' => ''],

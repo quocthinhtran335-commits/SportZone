@@ -1,5 +1,6 @@
 // Chức năng 18 — Thống kê doanh thu. Số liệu tính theo giờ Việt Nam; "thực thu" = tiền đã thu − tiền đã hoàn.
-import { api, html, mount, $, $$, money, num, vnToday, tabs, table, METHOD_LABEL, ORDER_LABEL, debounce, field, select } from '../core.js';
+import { html, mount, $, money, num, vnToday, tabs, table, METHOD_LABEL, ORDER_LABEL, debounce, field, select } from '../core.js';
+import { loadRegion, exportLink } from '../load-region.js';
 import { revenueChart, hbars } from '../charts.js';
 
 const PRESETS = [
@@ -15,7 +16,7 @@ const fmtKey = (k, g) => g === 'month' ? 'Tháng ' + k.slice(5) + '/' + k.slice(
 export default {
   async render({ root }) {
     const st = { preset: '30', from: vnToday(-29), to: vnToday(), group: '' };
-    let data, ro;
+    let ro;
     mount(root, html`<div id="rv-top"></div><div id="rv-body"></div>`);
     const top = $('#rv-top', root), body = $('#rv-body', root);
 
@@ -25,16 +26,19 @@ export default {
         ${field('Từ ngày', 'from', { type: 'date', value: st.from, attrs: `max="${vnToday()}"` })}
         ${field('Đến ngày', 'to', { type: 'date', value: st.to, attrs: `max="${vnToday()}"` })}
         ${select('Nhóm theo', 'group', [['', 'Tự động'], ['day', 'Ngày'], ['month', 'Tháng']], st.group)}
-        <a class="btn" id="rv-csv" href="${api.url('export', { type: 'orders', from: st.from, to: st.to })}" download>Xuất đơn hàng (CSV)</a>
+        <a class="btn" id="rv-csv" role="link" aria-disabled="true" download>Xuất đơn hàng (CSV)</a>
       </div></div>`);
     }
-    async function load() {
-      body.classList.add('loading');
-      try { data = await api.get('stats', { from: st.from, to: st.to, group: st.group }); }
-      catch (e) { mount(body, html`<div class="notice bad mt" role="alert">${e.message}</div>`); body.classList.remove('loading'); return; }
-      body.classList.remove('loading'); draw();
-    }
-    function draw() {
+    const fetchStats = loadRegion(body, 'stats', (data, range) => {
+      draw(data);
+      exportLink($('#rv-csv', top), 'orders', range);
+    }, ({ from, to }) => {
+      ro?.disconnect();
+      exportLink($('#rv-csv', top), 'orders', null);
+      if (!from || !to || from > to || to > vnToday()) return 'Khoảng ngày không hợp lệ.';
+    });
+    const load = () => fetchStats({ from: st.from, to: st.to, group: st.group });
+    function draw(data) {
       const k = data.kpi, a = data.attention, r = data.range, s = data.series;
       const queue = [
         ['#/orders?status=PENDING', a.pendingOrders, 'đơn chờ xác nhận', ''],
@@ -99,7 +103,7 @@ export default {
       const box = $('#rv-chart', body);
       const paint = () => revenueChart(box, s, r.group);
       paint();
-      ro?.disconnect(); ro = new ResizeObserver(debounce(paint, 120)); ro.observe(box);
+      ro = new ResizeObserver(debounce(paint, 120)); ro.observe(box);
     }
 
     root.addEventListener('click', e => {
@@ -109,14 +113,21 @@ export default {
       if (def.range) { [st.from, st.to] = def.range(); st.group = st.preset === 'year' ? 'month' : ''; }
       controls(); load();
     });
-    root.addEventListener('change', e => {
-      const n = e.target.name; if (!['from', 'to', 'group'].includes(n)) return;
-      st[n] = e.target.value;
-      if (n !== 'group') st.preset = 'custom';
-      if (!st.from || !st.to) return;
-      if (st.from > st.to) { [st.from, st.to] = [st.to, st.from]; }
-      controls(); load();
-    });
+    function changeFilter(e) {
+      const { name, value } = e.target;
+      if (!['from', 'to', 'group'].includes(name) || st[name] === value) return;
+      st[name] = value;
+      if (name !== 'group') {
+        st.preset = 'custom';
+        // Đổi trạng thái tab mà không tạo lại ô ngày đang được nhập.
+        for (const button of top.querySelectorAll('[data-preset]')) {
+          button.setAttribute('aria-pressed', String(button.dataset.preset === st.preset));
+        }
+      }
+      load();
+    }
+    top.addEventListener('input', changeFilter);
+    top.addEventListener('change', changeFilter);
     controls(); await load();
   },
 };

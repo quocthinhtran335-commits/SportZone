@@ -1,5 +1,8 @@
 <?php
 declare(strict_types=1);
+// Giới hạn tiền mỗi giao dịch của cửa hàng: đặt đơn, xác nhận thu và hoàn tiền.
+const PAYMENT_MAX_VND = 2_000_000_000;
+
 $config = require __DIR__ . '/config.php';
 if (PHP_SAPI !== 'cli') {
     $cfgErrors = config_validate($config, true);

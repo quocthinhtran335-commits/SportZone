@@ -1,12 +1,13 @@
 // Chức năng 15 — Tài khoản người dùng. Khóa tài khoản có hiệu lực ngay; không hiển thị mật khẩu.
-import { api, html, mount, $, openDialog, drawer, confirmBox, toast, money, num, dt, dd, table, pager, tabs, field, select, badge, orderBadge, ROLE_LABEL, debounce, copyText } from '../core.js';
+import { api, html, mount, $, openDialog, drawer, confirmBox, toast, money, num, dt, dd, table, pager, tabs, field, select, badge, orderBadge, ROLE_LABEL, copyText } from '../core.js';
+import { loadRegion } from '../load-region.js';
 
 const ROLE_TONE = { ADMIN: 'info', STAFF: 'warn', CUSTOMER: '' };
 
 export default {
   async render({ root, refreshBadges }) {
     const st = { page: 1, q: '', role: '', status: '' };
-    let data, me = null;
+    let me = null;
     mount(root, html`<div id="us-kpi"></div><div class="panel mt"><div id="us-filters"></div><div id="us-list"></div></div>`);
     const list = $('#us-list', root);
     mount($('#us-filters', root), html`<div class="filters">
@@ -14,13 +15,11 @@ export default {
       ${select('Vai trò', 'role', [['', 'Tất cả vai trò'], ...Object.entries(ROLE_LABEL)], '')}
       ${select('Trạng thái', 'status', [['', 'Tất cả'], ['ACTIVE', 'Đang hoạt động'], ['BANNED', 'Đã khóa']], '')}</div>`);
 
-    async function load() {
-      list.classList.add('loading');
-      try { data = await api.get('users', st); }
-      catch (e) { mount(list, html`<div class="notice bad" role="alert">${e.message}</div>`); list.classList.remove('loading'); return; }
-      list.classList.remove('loading'); draw();
-    }
-    function draw() {
+    const fetchList = loadRegion(list, 'users', draw, () => {
+      $('#us-kpi', root).textContent = '';
+    });
+    const load = delay => fetchList(st, delay);
+    function draw(data) {
       const s = data.summary;
       mount($('#us-kpi', root), html`<div class="kpis">
         <div class="kpi"><span>Tổng tài khoản</span><strong>${num(s.total)}</strong></div>
@@ -86,7 +85,7 @@ export default {
       const b = e.target.closest('[data-user]'); if (!b) return;
       b.disabled = true; try { await open(Number(b.dataset.user)); } catch (err) { toast(err.message, 'bad'); } finally { b.disabled = false; }
     });
-    const reload = debounce(() => { st.page = 1; load(); }, 300);
+    const reload = () => { st.page = 1; load(300); };
     root.addEventListener('input', e => { if (e.target.name === 'q' && e.target.closest('.filters')) { st.q = e.target.value.trim(); reload(); } });
     root.addEventListener('change', e => { const n = e.target.name; if (e.target.closest('.filters') && ['role', 'status'].includes(n)) { st[n] = e.target.value; st.page = 1; load(); } });
     try { me = await api.me(); } catch { /* chỉ dùng để chặn tự thao tác; máy chủ vẫn kiểm tra */ }

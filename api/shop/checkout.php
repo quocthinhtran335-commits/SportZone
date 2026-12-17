@@ -20,17 +20,26 @@ function checkout_order(array $d,array $u): string {
         foreach($rows as $r) {
             $v=one('SELECT v.*,p.name,p.status,c.is_active AS category_active FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id JOIN Categories c ON c.category_id=p.category_id WHERE v.variant_id=? FOR UPDATE',[$r['variant_id']]);
             $qty=(int)$r['quantity'];
-            if(!$v||!$v['is_active']||!$v['category_active']||$v['status']!=='ACTIVE'||$qty<1||$qty>10||$qty>(int)$v['stock_quantity']) fail('Sản phẩm hết hàng hoặc không còn bán. Vui lòng kiểm tra giỏ.',409,'CART_CHANGED');
+            if(!$v || !cart_can_buy($v, $qty)) fail('Sản phẩm hết hàng hoặc không còn bán. Vui lòng kiểm tra giỏ.',409,'CART_CHANGED');
             $items[]=array_merge($v,['qty'=>$qty,'price'=>(int)$v['price']]);
         }
-        $code=$_SESSION['coupon']??''; $t=coupon_calc($items,$code,$u,true);
+        $code=$_SESSION['coupon']??'';
+        try {
+            $t=coupon_calc($items,$code,$u,true);
+        } catch (CouponUnavailable $e) {
+            $_SESSION['coupon']='';
+            fail($e->getMessage(), 409, 'CART_CHANGED');
+        }
         $actualFingerprint=cart_fingerprint($items,$code,$t);
         $expectedFingerprint=$d['expectedCartFingerprint']??null;
         $expectedTotal=$d['expectedTotal']??null;
         $fingerprintOk=is_string($expectedFingerprint)&&preg_match('/^[a-f0-9]{64}$/i',$expectedFingerprint)===1&&hash_equals($actualFingerprint,strtolower($expectedFingerprint));
         $totalOk=filter_var($expectedTotal,FILTER_VALIDATE_INT)!==false&&(int)$expectedTotal===$t['total'];
         if(!$fingerprintOk||!$totalOk) fail('Giỏ hàng, mã giảm giá hoặc tổng tiền đã thay đổi. Hãy tải lại trang, kiểm tra nội dung và xác nhận lại trước khi đặt hàng.',409,'CART_CHANGED');
-        if($method==='vietqr'&&($t['total']<1||$t['total']>2000000000)) fail('Số tiền ngoài phạm vi thanh toán QR của cửa hàng. Vui lòng chọn COD.');
+        if ($t['total'] > PAYMENT_MAX_VND) {
+            fail('Tổng thanh toán vượt giới hạn ' . number_format(PAYMENT_MAX_VND, 0, ',', '.') . 'đ. Vui lòng giảm số lượng hoặc tách đơn.');
+        }
+        if ($method === 'vietqr' && $t['total'] < 1) fail('Thanh toán QR cần tối thiểu 1đ. Vui lòng chọn COD.');
         $orderCode='SZ-'.gmdate('ymd').'-'.strtoupper(bin2hex(random_bytes(5)));
         query('INSERT INTO Orders (order_code,checkout_key,user_id,coupon_id,coupon_code_snapshot,total_amount,discount_amount,shipping_fee,recipient_name,recipient_phone,shipping_address,customer_note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',[$orderCode,$key,$u['user_id'],$t['couponId'],$code?:null,$t['sub'],$t['discount'],$t['shipping'],$name,$phone,$address,$note]);
         $oid=(int)db()->lastInsertId();

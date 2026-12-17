@@ -29,7 +29,46 @@ function order_track(string $code,array $u): array {
 }
 
 function order_list(array $u): array {
-    $rows=query('SELECT o.*,p.payment_method,p.payment_status,p.request_key FROM Orders o LEFT JOIN Payments p ON p.payment_id=(SELECT pp.payment_id FROM Payments pp WHERE pp.order_id=o.order_id ORDER BY (pp.payment_status=\'SUCCESS\') DESC,pp.payment_id DESC LIMIT 1) WHERE o.user_id=? ORDER BY o.order_id', [$u['user_id']])->fetchAll();
+    // Tách các quan hệ một-nhiều: không nhân dòng hàng khi một đơn có nhiều lần hoàn.
+    $userId = $u['user_id'];
+    $rows = query("SELECT o.*, p.payment_method, p.payment_status, p.request_key,
+            s.delivered_at AS shipment_delivered_at, r.status AS return_status, r.reason, r.admin_note
+        FROM Orders o
+        LEFT JOIN Shipments s ON s.order_id = o.order_id
+        LEFT JOIN (
+            SELECT pp.order_id, COALESCE(MAX(CASE WHEN pp.payment_status='SUCCESS' THEN pp.payment_id END),
+                                         MAX(pp.payment_id)) AS payment_id
+            FROM Orders own JOIN Payments pp ON pp.order_id = own.order_id
+            WHERE own.user_id = ? GROUP BY pp.order_id
+        ) chosen ON chosen.order_id = o.order_id
+        LEFT JOIN Payments p ON p.payment_id = chosen.payment_id
+        LEFT JOIN (
+            SELECT rr.order_id, MAX(rr.return_id) AS return_id
+            FROM Orders own JOIN Returns rr ON rr.order_id = own.order_id
+            WHERE own.user_id = ? GROUP BY rr.order_id
+        ) latest ON latest.order_id = o.order_id
+        LEFT JOIN Returns r ON r.return_id = latest.return_id
+        WHERE o.user_id = ? ORDER BY o.order_id", [$userId, $userId, $userId])->fetchAll();
+    if (!$rows) return [];
+
+    // Cột đầu tiên (order_id) là khóa nhóm; chỉ đọc dữ liệu của tài khoản hiện tại.
+    $itemsByOrder = query("SELECT oi.order_id, oi.order_item_id, oi.product_name_snapshot,
+            oi.size_snapshot, oi.color_snapshot, oi.quantity, oi.unit_price, p.slug,
+            (SELECT image_url FROM Product_Images i WHERE i.product_id=p.product_id
+             ORDER BY is_primary DESC, sort_order, image_id LIMIT 1) AS image
+        FROM Orders o
+        JOIN Order_Items oi ON oi.order_id = o.order_id
+        JOIN Product_Variants v ON v.variant_id = oi.variant_id
+        JOIN Products p ON p.product_id = v.product_id
+        WHERE o.user_id = ? ORDER BY oi.order_id, oi.order_item_id",
+        [$userId])->fetchAll(PDO::FETCH_GROUP | PDO::FETCH_ASSOC);
+    $refunds = query("SELECT f.order_id,
+            SUM(CASE WHEN f.status='SUCCESS' THEN f.amount ELSE 0 END) AS done,
+            SUM(CASE WHEN f.status='PENDING' THEN f.amount ELSE 0 END) AS pending
+        FROM Orders o JOIN Refunds f ON f.order_id = o.order_id
+        WHERE o.user_id = ? GROUP BY f.order_id",
+        [$userId])->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
+
     $out=[]; $statuses=['PENDING'=>0,'PROCESSING'=>1,'SHIPPING'=>2,'DELIVERED'=>3,'CANCELLED'=>0,'RETURNED'=>3];
     foreach($rows as $o) {
         $codStatus=null;
@@ -38,11 +77,15 @@ function order_list(array $u): array {
             elseif(in_array($o['payment_status'],['FAILED','CANCELLED'],true)) $codStatus='NOT_COLLECTED';
             else $codStatus='PENDING_RECONCILIATION';
         }
-        $r=one('SELECT status,reason,admin_note FROM Returns WHERE order_id=? ORDER BY return_id DESC LIMIT 1',[$o['order_id']]);
-        $ret=null; if($r){$rf=one("SELECT COALESCE(SUM(CASE WHEN status='SUCCESS' THEN amount ELSE 0 END),0) AS done, COALESCE(SUM(CASE WHEN status='PENDING' THEN amount ELSE 0 END),0) AS pending FROM Refunds WHERE order_id=?",[$o['order_id']]); $ret=['status'=>$r['status'],'reason'=>$r['reason'],'note'=>$r['admin_note'],'refund'=>(int)$rf['done'],'refundPending'=>(int)$rf['pending'],'codStatus'=>$codStatus];}
-        $deliveredAt=$o['delivered_at']?:(one('SELECT delivered_at FROM Shipments WHERE order_id=?',[$o['order_id']])['delivered_at']??null);
+        $orderId = $o['order_id'];
+        $ret = $o['return_status'] === null ? null : [
+            'status'=>$o['return_status'], 'reason'=>$o['reason'], 'note'=>$o['admin_note'],
+            'refund'=>(int)($refunds[$orderId]['done'] ?? 0),
+            'refundPending'=>(int)($refunds[$orderId]['pending'] ?? 0), 'codStatus'=>$codStatus,
+        ];
+        $deliveredAt = $o['delivered_at'] ?: $o['shipment_delivered_at'];
         $returnEligible=$o['order_status']==='DELIVERED' && $deliveredAt!==null && strtotime($deliveredAt.' UTC')+7*86400>=time();
-        $items=query('SELECT oi.*,p.slug,(SELECT image_url FROM Product_Images i WHERE i.product_id=p.product_id ORDER BY is_primary DESC,sort_order,image_id LIMIT 1) AS image FROM Order_Items oi JOIN Product_Variants v ON v.variant_id=oi.variant_id JOIN Products p ON p.product_id=v.product_id WHERE oi.order_id=? ORDER BY oi.order_item_id',[$o['order_id']])->fetchAll();
+        $items = $itemsByOrder[$orderId] ?? [];
         $out[]=['id'=>$o['order_code'],'user'=>(int)$o['user_id'],'date'=>str_replace(' ','T',$o['created_at']).'Z','deliveredAt'=>$deliveredAt?str_replace(' ','T',$deliveredAt).'Z':null,'returnEligible'=>$returnEligible,'status'=>$statuses[$o['order_status']],'statusCode'=>$o['order_status'],'cancelled'=>$o['order_status']==='CANCELLED','paid'=>$o['payment_status']==='SUCCESS','payment'=>preg_match('/^(vietqr|payos)-/',$o['request_key']??'')?'vietqr':(['COD'=>'cod','BANK_TRANSFER'=>'bank','VN_PAY'=>'vnpay'][$o['payment_method']]??'bank'),'paymentStatus'=>$o['payment_status'],'codStatus'=>$codStatus,'name'=>$o['recipient_name'],'phone'=>$o['recipient_phone'],'address'=>$o['shipping_address'],'note'=>$o['customer_note'],'coupon'=>$o['coupon_code_snapshot']??'','sub'=>(int)$o['total_amount'],'discount'=>(int)$o['discount_amount'],'shipping'=>(int)$o['shipping_fee'],'total'=>(int)$o['final_amount'],'return'=>$ret,'items'=>array_map(fn($i)=>['orderItemId'=>(int)$i['order_item_id'],'id'=>$i['slug'],'name'=>$i['product_name_snapshot'],'size'=>$i['size_snapshot'].($i['color_snapshot']==='DEFAULT'?'':' / '.$i['color_snapshot']),'qty'=>(int)$i['quantity'],'price'=>(int)$i['unit_price'],'image'=>$i['image']?:'assets/icons/product-placeholder.svg'],$items)];
     }
     return $out;

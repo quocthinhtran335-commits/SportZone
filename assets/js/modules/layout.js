@@ -4,7 +4,7 @@ import { state, user, icon, brand } from './api.js';
 export function header() {
   return `
     <div class="topline">
-      Mỗi ngày một bước tiến. <span>Ưu đãi 10% với mã SPORT10</span>
+      Mỗi ngày một bước tiến. <span data-offer-banner></span>
     </div>
     <header>
       <div class="wrap nav">

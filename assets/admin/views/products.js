@@ -1,6 +1,7 @@
 // Chức năng 12 — Sản phẩm, dụng cụ, phụ kiện. Biến thể mang giá/tồn; tồn kho của biến thể đã có chỉ đổi ở mục Kho.
-import { api, html, raw, mount, $, $$, openDialog, toast, money, num, dt, table, pager, field, textarea, select, catOptions, meta, resetMeta, thumb, productBadge, debounce, slugify,
+import { api, html, raw, mount, $, $$, openDialog, toast, money, num, dt, table, pager, field, textarea, select, catOptions, meta, resetMeta, thumb, productBadge, slugify,
   PRODUCT_STATUS, TARGET_LABEL } from '../core.js';
+import { loadRegion } from '../load-region.js';
 
 const newVariant = (price = '') => ({ variant_id: null, sku: '', size: '', color: '', price, compare_at_price: '', weight_grams: 0, stock: 0, is_active: true });
 const sizeLabel = v => v.size + (v.color !== 'DEFAULT' ? ' / ' + v.color : '');
@@ -9,13 +10,12 @@ export default {
   async render({ root, refreshBadges }) {
     let m = await meta();
     const st = { page: 1, q: '', category: '', brand: '', status: '' };
-    let data;
     mount(root, html`<div id="pd-hint"></div><div class="panel"><div id="pd-filters"></div><div id="pd-list"></div></div>`);
     const list = $('#pd-list', root);
 
     function filters() {
       mount($('#pd-filters', root), html`<div class="filters">
-        ${field('Tìm sản phẩm', 'q', { cls: 'grow', attrs: 'type="search" placeholder="Tên, slug hoặc SKU…" autocomplete="off"' })}
+        ${field('Tìm sản phẩm', 'q', { value: st.q, cls: 'grow', attrs: 'type="search" placeholder="Tên, slug hoặc SKU…" autocomplete="off"' })}
         ${select('Danh mục', 'category', catOptions(m.categories), st.category)}
         ${select('Thương hiệu', 'brand', [['', 'Tất cả thương hiệu'], ...m.brands.map(b => [b.id, b.name])], st.brand)}
         ${select('Trạng thái', 'status', [['', 'Tất cả trạng thái'], ...Object.entries(PRODUCT_STATUS)], st.status)}
@@ -24,11 +24,9 @@ export default {
       mount($('#pd-hint', root), !has(/^dung-cu/) || !has(/^phu-kien/) ? html`<div class="notice warn" style="margin-bottom:16px"><strong>Chưa có danh mục Dụng cụ hoặc Phụ kiện.</strong> Tạo sẵn để thêm vợt, bóng, băng bảo vệ, túi…
         <button class="btn sm" data-act="seed-cats" style="margin-left:8px">Tạo nhanh danh mục</button> <a href="#/categories">Quản lý danh mục</a></div>` : '');
     }
-    async function load() {
-      list.classList.add('loading');
-      try { data = await api.get('products', st); }
-      catch (e) { mount(list, html`<div class="notice bad" role="alert">${e.message}</div>`); list.classList.remove('loading'); return; }
-      list.classList.remove('loading');
+    const fetchList = loadRegion(list, 'products', draw);
+    const load = delay => fetchList(st, delay);
+    function draw(data) {
       mount(list, html`${table([
         { h: 'Sản phẩm', cell: p => html`<div class="cellrow">${thumb(p.image, p.name)}<div><span class="name">${p.name}</span><span class="sub mono">${p.slug}</span></div></div>` },
         { h: 'Danh mục', cell: p => html`${p.category_name || '—'}<span class="sub">${p.brand_name || 'Không thương hiệu'} · ${TARGET_LABEL[p.target_group]}</span>` },
@@ -139,7 +137,7 @@ export default {
       } catch (err) { toast(err.message, 'bad'); } finally { b.disabled = false; }
     });
     root.addEventListener('dblclick', e => { const tr = e.target.closest('tr'); const btn = tr?.querySelector('[data-act="edit"]'); if (btn) btn.click(); });
-    const reload = debounce(() => { st.page = 1; load(); }, 300);
+    const reload = () => { st.page = 1; load(300); };
     root.addEventListener('input', e => { if (e.target.name === 'q' && e.target.closest('.filters')) { st.q = e.target.value.trim(); reload(); } });
     root.addEventListener('change', e => { const n = e.target.name; if (e.target.closest('.filters') && ['category', 'brand', 'status'].includes(n)) { st[n] = e.target.value; st.page = 1; load(); } });
     filters(); await load();
