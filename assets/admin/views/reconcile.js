@@ -37,22 +37,61 @@ const SECTIONS = [
 
 export default {
   async render({ root, refreshBadges }) {
-    const st = { from: vnToday(-29), to: vnToday() };
-    let data;
-    mount(root, html`<div class="panel"><div id="rc-filters"></div></div><div id="rc-body"></div>`);
+    const today = vnToday();
+    mount(root, html`<div class="panel"><div id="rc-filters" class="filters" style="margin-bottom:0">
+      ${field('Từ ngày', 'from', { type: 'date', value: vnToday(-29), required: true, attrs: `max="${today}"` })}
+      ${field('Đến ngày', 'to', { type: 'date', value: today, required: true, attrs: `max="${today}"` })}
+      <a class="btn" id="rc-csv" role="link" aria-disabled="true" download>Xuất dòng tiền theo ngày thu/hoàn (CSV)</a>
+      <p class="muted small grow" style="align-self:center">Khoảng ngày áp dụng cho phần tổng hợp và CSV dòng tiền. Các mục bất thường bên dưới luôn hiển thị toàn bộ.</p></div></div><div id="rc-body"></div>`);
     const body = $('#rc-body', root);
-    const controls = () => mount($('#rc-filters', root), html`<div class="filters" style="margin-bottom:0">
-      ${field('Từ ngày', 'from', { type: 'date', value: st.from, attrs: `max="${vnToday()}"` })}${field('Đến ngày', 'to', { type: 'date', value: st.to, attrs: `max="${vnToday()}"` })}
-      <a class="btn" href="${api.url('export', { type: 'cashflow', from: st.from, to: st.to })}" download>Xuất dòng tiền theo ngày thu/hoàn (CSV)</a>
-      <p class="muted small grow" style="align-self:center">Khoảng ngày áp dụng cho phần tổng hợp và CSV dòng tiền. Các mục bất thường bên dưới luôn hiển thị toàn bộ.</p></div>`);
+    const fromInput = $('input[name="from"]', root), toInput = $('input[name="to"]', root);
+    const csv = $('#rc-csv', root);
+    let loadSeq = 0, lastRange;
+
+    function setBusy(busy) {
+      body.classList.toggle('loading', busy);
+      body.setAttribute('aria-busy', String(busy));
+    }
+    function setExport(range) {
+      if (range) {
+        csv.href = api.url('export', { type: 'cashflow', ...range });
+        csv.removeAttribute('aria-disabled');
+      } else {
+        csv.removeAttribute('href');
+        csv.setAttribute('aria-disabled', 'true');
+      }
+    }
+    function showError(message) {
+      mount(body, html`<div class="notice bad mt" role="alert">${message}</div>`);
+    }
 
     async function load() {
-      body.classList.add('loading');
-      try { data = await api.get('reconcile', st); }
-      catch (e) { mount(body, html`<div class="notice bad mt" role="alert">${e.message}</div>`); body.classList.remove('loading'); return; }
-      body.classList.remove('loading'); draw();
+      // Đổi khoảng (kể cả chưa hợp lệ) lập tức vô hiệu hóa phản hồi cũ.
+      const seq = ++loadSeq;
+      const range = lastRange = { from: fromInput.value, to: toInput.value };
+      setExport(null);
+      if (!fromInput.validity.valid || !toInput.validity.valid || range.from > range.to) {
+        setBusy(false);
+        showError(!range.from || !range.to ? 'Vui lòng chọn đủ hai ngày.'
+          : !fromInput.validity.valid || !toInput.validity.valid ? 'Ngày đã chọn không hợp lệ hoặc nằm trong tương lai.'
+          : 'Ngày bắt đầu không được sau ngày kết thúc.');
+        return;
+      }
+
+      setBusy(true);
+      mount(body, html`<div class="empty">Đang tải kết quả đối soát…</div>`);
+      try {
+        const data = await api.get('reconcile', range);
+        if (seq !== loadSeq) return;
+        draw(data);
+        setExport(range);
+      } catch (e) {
+        if (seq === loadSeq) showError(e.message);
+      } finally {
+        if (seq === loadSeq) setBusy(false);
+      }
     }
-    function draw() {
+    function draw(data) {
       const s = data.summary, c = data.counts, total = SECTIONS.reduce((n, x) => n + (c[x.k] || 0), 0);
       mount(body, html`
         <div class="kpis mt">
@@ -72,12 +111,13 @@ export default {
       const o = e.target.closest('[data-open]'); if (!o) return;
       e.preventDefault(); openOrder(o.dataset.open, { onChange: () => { load(); refreshBadges(); } });
     });
-    root.addEventListener('change', e => {
-      const n = e.target.name; if (!['from', 'to'].includes(n)) return;
-      st[n] = e.target.value; if (!st.from || !st.to) return;
-      if (st.from > st.to) [st.from, st.to] = [st.to, st.from];
-      controls(); load();
-    });
-    controls(); await load();
+    const dateChanged = e => {
+      if (e.target !== fromInput && e.target !== toInput) return;
+      // Date controls may fire both input and change for one selection.
+      if (fromInput.value !== lastRange.from || toInput.value !== lastRange.to) load();
+    };
+    root.addEventListener('input', dateChanged);
+    root.addEventListener('change', dateChanged);
+    await load();
   },
 };
