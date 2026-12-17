@@ -37,7 +37,7 @@ function render() {
     : p === 'checkout.html' ? checkout()
     : p === 'payment.html' ? (typeof window.paymentPage === 'function' ? window.paymentPage() : '')
     : p === 'profile.html' ? profile()
-    : (p === 'orders.html' || p === 'admin.html') ? orders()
+    : p === 'orders.html' ? orders()
     : p === 'verify-email.html' ? verifyEmail()
     : p === 'reset-password.html' ? resetPassword()
     : p === 'wishlist.html' ? wishlistPage()

@@ -43,8 +43,8 @@ export default {
     const body = $('#rc-body', root);
     const controls = () => mount($('#rc-filters', root), html`<div class="filters" style="margin-bottom:0">
       ${field('Từ ngày', 'from', { type: 'date', value: st.from, attrs: `max="${vnToday()}"` })}${field('Đến ngày', 'to', { type: 'date', value: st.to, attrs: `max="${vnToday()}"` })}
-      <a class="btn" href="${api.url('export', { type: 'payments', from: st.from, to: st.to })}" download>Xuất giao dịch (CSV)</a>
-      <p class="muted small grow" style="align-self:center">Khoảng ngày chỉ áp dụng cho phần tổng hợp. Các mục bất thường bên dưới luôn hiển thị toàn bộ.</p></div>`);
+      <a class="btn" href="${api.url('export', { type: 'cashflow', from: st.from, to: st.to })}" download>Xuất dòng tiền theo ngày thu/hoàn (CSV)</a>
+      <p class="muted small grow" style="align-self:center">Khoảng ngày áp dụng cho phần tổng hợp và CSV dòng tiền. Các mục bất thường bên dưới luôn hiển thị toàn bộ.</p></div>`);
 
     async function load() {
       body.classList.add('loading');

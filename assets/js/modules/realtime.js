@@ -1,13 +1,15 @@
 // Đồng bộ ảnh sản phẩm theo sự kiện WebSocket. Module này giữ một socket cho mỗi tab.
 import { state } from './api.js';
-import { PLACEHOLDER_IMAGE, normalizeProductImage, recordRealtimeImage } from './product-image-state.mjs';
+import {
+  PLACEHOLDER_IMAGE, beginImageSync, finishImageSync, isCurrentImageSync,
+  normalizeProductImage, paintProductImages, productImageUrl, recordRealtimeImage,
+} from './product-image-state.mjs';
 import { syncProductImages, validIds } from './product-image-sync.mjs';
 
 let socket = null;
 let reconnectTimer = null;
 let reconnectAttempt = 0;
 let stopped = false;
-const imageRequestVersion = new Map();
 
 export function resolveWebsocketUrl(
   loc = location,
@@ -32,22 +34,6 @@ function websocketUrl() {
   return resolveWebsocketUrl();
 }
 
-function nextImageVersion(productId) {
-  const version = (imageRequestVersion.get(productId) || 0) + 1;
-  imageRequestVersion.set(productId, version);
-  return version;
-}
-
-function isCurrentImageVersion(productId, version) {
-  return version !== undefined && imageRequestVersion.get(productId) === version;
-}
-
-function publicUrl(image) {
-  const path = normalizeProductImage(image);
-  const relative = /^(?:images|assets)\//.test(path) ? `../${path}` : path;
-  return new URL(relative, document.baseURI).href;
-}
-
 function domProductIds() {
   const ids = new Set();
   document.querySelectorAll('[data-product-id]').forEach(node => {
@@ -58,10 +44,8 @@ function domProductIds() {
 }
 
 function setStateImage(productId, image) {
-  const normalized = normalizeProductImage(image);
-  recordRealtimeImage(productId, normalized);
   const update = item => {
-    if (item && Number(item.productId) === productId) item.image = normalized;
+    if (item && Number(item.productId) === productId) item.image = image;
   };
   (Array.isArray(state.products) ? state.products : []).forEach(update);
   (Array.isArray(state.cart) ? state.cart : []).forEach(update);
@@ -69,56 +53,43 @@ function setStateImage(productId, image) {
   if (Array.isArray(state.data?.cart)) state.data.cart.forEach(update);
 }
 
-function applyDomImage(productId, image) {
-  const url = publicUrl(image);
-  const escaped = JSON.stringify(url);
-  document.querySelectorAll('[data-product-id]').forEach(node => {
-    if (Number(node.dataset.productId) !== productId) return;
-    if (node.tagName === 'IMG') {
-      node.src = url;
-      node.removeAttribute('srcset');
-    } else {
-      node.style.setProperty('--img', `url(${escaped})`);
-    }
-  });
-}
-
-function applyImage(productId, image, version) {
-  if (!isCurrentImageVersion(productId, version)) return;
-  const normalized = normalizeProductImage(image);
-  setStateImage(productId, normalized);
-  applyDomImage(productId, normalized);
-}
-
-function loadImage(productId, image, version) {
-  if (!isCurrentImageVersion(productId, version)) return;
-  const url = publicUrl(image);
-  const preload = new Image();
-  preload.onload = () => applyImage(productId, image, version);
-  preload.onerror = () => applyImage(productId, PLACEHOLDER_IMAGE, version);
-  preload.src = url;
-}
-
 async function syncImages(ids) {
   const uniqueIds = validIds(ids);
   if (!uniqueIds.length) return;
   const requestVersions = new Map();
   uniqueIds.forEach(productId => {
-    requestVersions.set(productId, nextImageVersion(productId));
+    requestVersions.set(productId, beginImageSync(productId));
   });
+  const preloading = new Set();
   await syncProductImages(
     uniqueIds,
     (rows, groupVersions) => {
       rows.forEach(row => {
         const productId = Number(row.productId);
         const version = groupVersions ? groupVersions.get(productId) : requestVersions.get(productId);
-        if (!isCurrentImageVersion(productId, version)) return;
-        loadImage(productId, row.image, version);
+        if (!isCurrentImageSync(productId, version)) return;
+        const preload = new Image();
+        const apply = image => {
+          if (!isCurrentImageSync(productId, version)) return;
+          finishImageSync(productId, version);
+          const findImage = list => list?.find(p => Number(p.productId) === productId)?.image;
+          const oldImage = normalizeProductImage(findImage(state.products) ?? findImage(state.cart));
+          const entry = recordRealtimeImage(productId, image, version, oldImage);
+          setStateImage(productId, entry.image);
+          paintProductImages(new Map([[productId, entry.image]]));
+        };
+        preload.onload = () => apply(row.image);
+        preload.onerror = () => apply(PLACEHOLDER_IMAGE);
+        preload.src = productImageUrl(row.image);
+        preloading.add(productId);
       });
     },
     fetch,
-    { versions: requestVersions, isCurrent: isCurrentImageVersion },
+    { versions: requestVersions, isCurrent: isCurrentImageSync },
   );
+  for (const [id, version] of requestVersions) {
+    if (!preloading.has(id)) finishImageSync(id, version);
+  }
 }
 
 function scheduleReconnect() {

@@ -1,4 +1,4 @@
-// Thao tác đơn hàng: theo dõi, hủy/chuyển trạng thái và yêu cầu hoàn hàng.
+// Thao tác đơn hàng: theo dõi, hủy và yêu cầu hoàn hàng.
 import { state, request, mutate, notify } from './api.js';
 import { trackMarkup } from './cart.js';
 
@@ -15,12 +15,12 @@ export const orderClickHandlers = {
 };
 
 // Chạy trong khối khóa state.busy.
-async function orderAction(b, a) {
-  if (a === 'cancel' && !confirm('Hủy đơn và hoàn lại số lượng vào kho?')) return;
-  await mutate('order', { id: b.dataset.id, operation: a });
+async function cancelOrder(b) {
+  if (!confirm('Hủy đơn và hoàn lại số lượng vào kho?')) return;
+  await mutate('order', { id: b.dataset.id, operation: 'cancel' });
   notify('Đã cập nhật đơn hàng');
 }
-export const orderLockedClickHandlers = { advance: orderAction, cancel: orderAction };
+export const orderLockedClickHandlers = { cancel: cancelOrder };
 
 // Form .return-form: tự quản lý state.busy.
 export async function returnForm(f, e) {

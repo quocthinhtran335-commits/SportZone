@@ -15,6 +15,7 @@ $schema = preg_replace('/^USE [^\n]*\n/m', '', $schema);
 db()->exec($schema);
 
 require __DIR__ . '/../api/shop.php';
+require_once __DIR__ . '/../api/core/realtime.php';
 $_SESSION = [];
 
 function check(bool $condition, string $name): void {
@@ -49,12 +50,28 @@ try {
     $_SESSION = ['uid' => 9001, 'auth_stamp' => hash('sha256', 'x'), 'sid' => $sid, 'sid_seen' => time(), 'csrf' => 'test', 'coupon' => ''];
 
     $state = wishlist_toggle(['product' => 'p-test-1'], $u1);
+    check($state['cart'] === [], 'ca đầu giữ nguyên giỏ trống');
     check(in_array('p-test-1', $state['wishlist'], true), 'thêm sản phẩm vào wishlist');
     check((int)one('SELECT COUNT(*) n FROM Wishlists WHERE user_id=9001')['n'] === 1, 'wishlist lưu đúng một dòng');
 
     $state = wishlist_toggle(['product' => 'p-test-1'], $u1);
     check(!in_array('p-test-1', $state['wishlist'], true), 'bấm lần hai bỏ sản phẩm khỏi wishlist');
     check((int)one('SELECT COUNT(*) n FROM Wishlists WHERE user_id=9001')['n'] === 0, 'wishlist xoá đúng dòng');
+
+    query("INSERT INTO Product_Variants (variant_id,product_id,sku,size,price,stock_quantity,is_active)
+        VALUES (9001,9001,'WS05-SZ-43','43',100000,5,1)");
+    query("INSERT INTO Product_Images (product_id,image_url,is_primary)
+        VALUES (9001,'images/ws05-cart-synthetic.png',1)");
+    query('INSERT INTO Cart_Items (user_id,variant_id,quantity) VALUES (9001,9001,2)');
+    foreach ([true, false] as $wished) {
+        $state = wishlist_toggle(['product' => 'p-test-1'], $u1);
+        $step = $wished ? 'thêm tim' : 'bỏ tim';
+        check($state['wishlist'] === ($wished ? ['p-test-1'] : []), "$step khi giỏ có hàng");
+        $row = $state['cart'][0] ?? [];
+        check(count($state['cart']) === 1
+            && ($row['variantId'] ?? null) === 9001 && ($row['qty'] ?? null) === 2
+            && ($row['image'] ?? null) === 'images/ws05-cart-synthetic.png', "$step giữ đúng variantId, số lượng và ảnh trong giỏ");
+    }
 
     rejected(fn() => wishlist_toggle(['product' => 'p-test-2'], $u1), 404, 'không thêm được sản phẩm đang ẩn');
     rejected(fn() => wishlist_toggle(['product' => 'khong-ton-tai'], $u1), 404, 'không thêm được sản phẩm không tồn tại');

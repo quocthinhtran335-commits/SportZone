@@ -30,7 +30,7 @@ export default {
         ${field('Từ ngày', 'from', { type: 'date', value: st.from, attrs: `max="${vnToday()}"` })}
         ${field('Đến ngày', 'to', { type: 'date', value: st.to, attrs: `max="${vnToday()}"` })}</div>
         <div class="filters" style="margin-bottom:12px"><span class="muted small">Xuất dữ liệu (khoảng ngày bên trên, mặc định 30 ngày gần nhất):</span>
-        <a class="btn sm" id="od-csv-o" href="#" download>Danh sách đơn (CSV)</a><a class="btn sm" id="od-csv-p" href="#" download>Giao dịch thanh toán (CSV)</a></div>`);
+        <a class="btn sm" id="od-csv-o" href="#" download>Đơn hàng theo ngày tạo (CSV)</a><a class="btn sm" id="od-csv-p" href="#" download>Thanh toán theo ngày tạo (CSV)</a></div>`);
       csv();
     }
     function csv() {

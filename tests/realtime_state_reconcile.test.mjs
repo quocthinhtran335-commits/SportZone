@@ -494,3 +494,72 @@ test('multiple cart variants for the same productId all retain newer realtime im
   assert.equal(state.cart[1].image, 'images/rt-shared.jpg');
   assert.equal(state.cart[1].qty, 3);
 });
+
+function checkProductAndVariants(nodes, image) {
+  const url = expectedUrl(image);
+  const { imgNode, divNode } = nodes.get(1);
+  assert.equal(state.products[0].image, image);
+  assert.deepEqual(state.cart.map(row => row.image), [image, image]);
+  assert.equal(imgNode.src, url);
+  assert.equal(divNode.styleProps['--img'], 'url(' + JSON.stringify(url) + ')');
+  assert.deepEqual(state.data.wishlist, ['shoe-2']);
+  assert.equal(state.cart[1].qty, 2);
+  assert.equal(state.coupon, 'TEST');
+  assert.equal(state.data.totals.total, 1300000);
+}
+
+function latestPayload(image = 'images/c.jpg') {
+  return makeStatePayload({
+    product1Image: image, wishlist: ['shoe-2'], coupon: 'TEST', total: 1300000,
+    cartExtraItems: [{ productId: 1, variantId: 102, size: '43', qty: 2, image }],
+  });
+}
+
+test('WS03: pending A cannot force a newer wishlist state C to use realtime B', async () => {
+  const nodes = createNodes([1]);
+  acceptState(makeStatePayload());
+  const slow = createDeferred();
+  fetchHandler = async url => {
+    if (url.includes('action=product_images')) return apiResponse([{ productId: 1, image: 'images/b.jpg' }]);
+    if (url.includes('action=wishlist')) return slow.promise;
+    return apiResponse(latestPayload());
+  };
+  initRealtime();
+  const a = mutate('wishlist', { product: 'shoe-1' }, false);
+  wsInstances[0].emitMessage({ type: 'product.image.changed', productId: 1 });
+  await flushMicrotasks();
+  imageInstances[0].triggerLoad();
+  assert.equal(state.products[0].image, 'images/b.jpg');
+  await refresh(false);
+  checkProductAndVariants(nodes, 'images/c.jpg');
+  slow.resolve(apiResponse(makeStatePayload({ wishlist: ['shoe-1'] })));
+  await a;
+  checkProductAndVariants(nodes, 'images/c.jpg');
+  assert.equal(realtimeImageCount(), 0);
+});
+
+for (const phase of ['load', 'error', 'json', 'delete']) {
+  test('WS03: a newer state wins against older product_images ' + phase, async () => {
+    const nodes = createNodes([1]);
+    acceptState(makeStatePayload());
+    const image = phase === 'delete' ? PLACEHOLDER_IMAGE : 'images/c.jpg';
+    const b = createDeferred();
+    fetchHandler = async url => url.includes('action=product_images') ? b.promise : apiResponse(latestPayload(image));
+    initRealtime();
+    wsInstances[0].emitMessage({ type: 'product.image.changed', productId: 1 });
+    const resolveB = () => b.resolve(apiResponse([{ productId: 1, image: 'images/b.jpg' }]));
+    if (phase !== 'json') {
+      resolveB();
+      await flushMicrotasks();
+      assert.equal(imageInstances.length, 1);
+    }
+    await refresh(false);
+    if (phase === 'json') {
+      resolveB();
+      await flushMicrotasks();
+      assert.equal(imageInstances.length, 0);
+    } else if (phase === 'error') imageInstances[0].triggerError();
+    else imageInstances[0].triggerLoad();
+    checkProductAndVariants(nodes, image);
+  });
+}

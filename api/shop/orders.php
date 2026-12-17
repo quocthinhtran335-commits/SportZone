@@ -28,8 +28,8 @@ function order_track(string $code,array $u): array {
     ];
 }
 
-function order_list(array $u,bool $all=false): array {
-    $rows=query('SELECT o.*,p.payment_method,p.payment_status,p.request_key FROM Orders o LEFT JOIN Payments p ON p.payment_id=(SELECT pp.payment_id FROM Payments pp WHERE pp.order_id=o.order_id ORDER BY (pp.payment_status=\'SUCCESS\') DESC,pp.payment_id DESC LIMIT 1) WHERE '.($all?'1=1':'o.user_id=?').' ORDER BY o.order_id', $all?[]:[$u['user_id']])->fetchAll();
+function order_list(array $u): array {
+    $rows=query('SELECT o.*,p.payment_method,p.payment_status,p.request_key FROM Orders o LEFT JOIN Payments p ON p.payment_id=(SELECT pp.payment_id FROM Payments pp WHERE pp.order_id=o.order_id ORDER BY (pp.payment_status=\'SUCCESS\') DESC,pp.payment_id DESC LIMIT 1) WHERE o.user_id=? ORDER BY o.order_id', [$u['user_id']])->fetchAll();
     $out=[]; $statuses=['PENDING'=>0,'PROCESSING'=>1,'SHIPPING'=>2,'DELIVERED'=>3,'CANCELLED'=>0,'RETURNED'=>3];
     foreach($rows as $o) {
         $codStatus=null;

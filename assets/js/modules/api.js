@@ -2,6 +2,7 @@
 import {
   beginStateRequest,
   completeStateRequest,
+  paintProductImages,
   reconcileStateImages,
   registerStateRequest,
   settleStateRequest,
@@ -26,7 +27,7 @@ export const state = {
   categories: [],
   products: [],
   data: {
-    user: null, categories: [], cart: [], orders: [], reviews: [], adminOrders: [], contacts: [],
+    user: null, categories: [], cart: [], orders: [], reviews: [],
     bank: { enabled: false }, totals: { sub: 0, discount: 0, shipping: 0, total: 0 },
   },
   csrf: '',
@@ -136,7 +137,7 @@ export function acceptState(data, requestSeq = stateRequestSeq.get(data)) {
     return false;
   }
   try {
-    reconcileStateImages(data, effectiveSeq);
+    const changedImages = reconcileStateImages(data, effectiveSeq, state.data);
     state.data = data;
     state.csrf = data.csrf;
     state.categories = Array.isArray(data.categories) ? data.categories : [];
@@ -144,6 +145,7 @@ export function acceptState(data, requestSeq = stateRequestSeq.get(data)) {
     state.cart = data.cart;
     state.coupon = data.coupon;
     window.stateData = data;
+    paintProductImages(changedImages);
     if (stateRequestSeq.has(data)) latestAcceptedStateRequest = effectiveSeq;
     return true;
   } finally {
