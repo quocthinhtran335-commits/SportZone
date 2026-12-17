@@ -36,6 +36,54 @@ function backup_ini_escape(string $value): string {
     return '"' . str_replace(['\\', '"'], ['\\\\', '\\"'], $value) . '"';
 }
 
+// Keep the same exclusively created handle throughout, including gzip finalization.
+function backup_write($handle, $encoder, string $chunk, bool $finish = false): void {
+    $data = $encoder ? @deflate_add($encoder, $chunk, $finish ? ZLIB_FINISH : ZLIB_NO_FLUSH) : $chunk;
+    if ($data === false || ($data !== '' && @fwrite($handle, $data) !== strlen($data))) {
+        throw new RuntimeException('Failed writing backup data.');
+    }
+}
+
+function backup_verify(string $path, bool $gzip, int $rawBytes, string $digest): int {
+    clearstatcache(true, $path);
+    $size = @filesize($path);
+    if (!$size || (!$gzip && $size !== $rawBytes)) {
+        throw new RuntimeException('Backup size verification failed.');
+    }
+    $file = @fopen($path, 'rb');
+    if (!$file) {
+        throw new RuntimeException('Cannot reopen backup for verification.');
+    }
+    try {
+        $decoder = $gzip ? inflate_init(ZLIB_ENCODING_GZIP) : null;
+        $hash = hash_init('sha256');
+        $bytes = 0;
+        while (!feof($file)) {
+            $chunk = @fread($file, 8192);
+            if ($chunk === false || ($chunk === '' && !feof($file))) {
+                throw new RuntimeException('Read failed during backup verification.');
+            }
+            if ($chunk === '') break;
+            $data = $gzip ? @inflate_add($decoder, $chunk, ZLIB_NO_FLUSH) : $chunk;
+            if ($data === false) {
+                throw new RuntimeException('Gzip verification failed.');
+            }
+            $bytes += strlen($data);
+            hash_update($hash, $data);
+        }
+        // A truncated gzip trailer can still yield every original SQL byte.
+        if ($gzip && (inflate_get_status($decoder) !== ZLIB_STREAM_END || inflate_get_read_len($decoder) !== $size)) {
+            throw new RuntimeException('Gzip stream verification failed.');
+        }
+        if ($bytes !== $rawBytes || hash_final($hash) !== $digest) {
+            throw new RuntimeException('Backup content verification failed.');
+        }
+    } finally {
+        fclose($file);
+    }
+    return $size;
+}
+
 $keepDays = 14;
 foreach (array_slice($argv ?? [], 1) as $arg) {
     if (strpos($arg, '--keep-days=') === 0) {
@@ -72,7 +120,7 @@ if ($dbName === '') {
 }
 
 $backupDir = __DIR__ . '/../storage/backups';
-if (!is_dir($backupDir) && !@mkdir($backupDir, 0755, true)) {
+if (!is_dir($backupDir) && !@mkdir($backupDir, 0755, true) && !is_dir($backupDir)) {
     fwrite(STDERR, "Error: cannot create storage/backups directory.\n");
     exit(1);
 }
@@ -82,37 +130,30 @@ if ($realBackupDir === false) {
     exit(1);
 }
 
-$useGzip = function_exists('gzopen');
+$useGzip = function_exists('deflate_init') && function_exists('inflate_init');
 $safeDbName = preg_replace('/[^A-Za-z0-9_.-]/', '_', $dbName) ?: 'database';
-$filename = $safeDbName . '_' . gmdate('Ymd_His') . ($useGzip ? '.sql.gz' : '.sql');
-$outPath = $realBackupDir . DIRECTORY_SEPARATOR . $filename;
-
 $defaultsFile = tempnam(sys_get_temp_dir(), 'sz_mycnf_');
 if ($defaultsFile === false) {
     fwrite(STDERR, "Error: cannot create temporary defaults file.\n");
     exit(1);
 }
-$stderrFile = tempnam(sys_get_temp_dir(), 'sz_dump_err_');
-if ($stderrFile === false) {
-    @unlink($defaultsFile);
-    fwrite(STDERR, "Error: cannot create temporary stderr file.\n");
-    exit(1);
-}
-
 $success = false;
 $process = null;
 $pipes = [];
 $outHandle = null;
+$partPath = null;
 
 try {
     @chmod($defaultsFile, 0600);
-    @chmod($stderrFile, 0600);
+    $filename = $safeDbName . '_' . gmdate('Ymd_His') . '_' . bin2hex(random_bytes(12))
+        . ($useGzip ? '.sql.gz' : '.sql');
+    $outPath = $realBackupDir . DIRECTORY_SEPARATOR . $filename;
     $cnf = "[client]\n"
         . 'user=' . backup_ini_escape($dbUser) . "\n"
         . 'password=' . backup_ini_escape($dbPass) . "\n"
         . 'host=' . backup_ini_escape($dbHost) . "\n"
         . 'port=' . backup_ini_escape($dbPort) . "\n";
-    if (file_put_contents($defaultsFile, $cnf) === false) {
+    if (file_put_contents($defaultsFile, $cnf) !== strlen($cnf)) {
         throw new RuntimeException('Cannot write temporary MySQL defaults file.');
     }
 
@@ -129,8 +170,21 @@ try {
     $descriptors = [
         0 => ['pipe', 'r'],
         1 => ['pipe', 'w'],
-        2 => ['file', $stderrFile, 'w'],
+        // Never log raw diagnostics, which may echo connection details.
+        2 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w'],
     ];
+
+    $outHandle = @fopen($outPath . '.part', 'xb');
+    if (!$outHandle) {
+        throw new RuntimeException('Cannot create exclusive backup temporary file.');
+    }
+    $partPath = $outPath . '.part';
+    @chmod($partPath, 0600);
+    $encoder = $useGzip ? deflate_init(ZLIB_ENCODING_GZIP, ['level' => 9]) : null;
+    if ($encoder === false) {
+        throw new RuntimeException('Cannot initialize gzip backup stream.');
+    }
+    $hash = hash_init('sha256');
 
     $process = proc_open($cmd, $descriptors, $pipes);
     if (!is_resource($process)) {
@@ -140,12 +194,6 @@ try {
     fclose($pipes[0]);
     $pipes[0] = null;
 
-    $outHandle = $useGzip ? @gzopen($outPath, 'wb9') : @fopen($outPath, 'wb');
-    if ($outHandle === false) {
-        $outHandle = null;
-        throw new RuntimeException('Cannot open backup output file for writing.');
-    }
-
     $rawBytes = 0;
     while (!feof($pipes[1])) {
         $chunk = fread($pipes[1], 65536);
@@ -153,35 +201,40 @@ try {
             throw new RuntimeException('Failed reading mysqldump output.');
         }
         if ($chunk !== '') {
-            $written = $useGzip ? gzwrite($outHandle, $chunk) : fwrite($outHandle, $chunk);
-            if ($written === false || $written !== strlen($chunk)) {
-                throw new RuntimeException('Failed writing backup data.');
-            }
+            backup_write($outHandle, $encoder, $chunk);
+            hash_update($hash, $chunk);
             $rawBytes += strlen($chunk);
         }
     }
 
     fclose($pipes[1]);
     $pipes[1] = null;
-    if ($useGzip) {
-        gzclose($outHandle);
-    } else {
-        fclose($outHandle);
+    if ($encoder) {
+        backup_write($outHandle, $encoder, '', true);
+    }
+    if (!@fflush($outHandle) || !@fclose($outHandle)) {
+        throw new RuntimeException('Failed flushing or closing backup output.');
     }
     $outHandle = null;
 
     $exitCode = proc_close($process);
     $process = null;
-    $stderr = is_file($stderrFile) ? (string)file_get_contents($stderrFile) : '';
     if ($exitCode !== 0) {
-        $msg = trim($stderr);
-        throw new RuntimeException($msg !== '' ? "mysqldump exited with code $exitCode: $msg" : "mysqldump exited with code $exitCode.");
+        throw new RuntimeException("mysqldump exited with code $exitCode.");
     }
-
-    clearstatcache(true, $outPath);
-    $fileSize = is_file($outPath) ? (int)filesize($outPath) : 0;
-    if ($rawBytes <= 0 || $fileSize <= 0) {
+    if ($rawBytes <= 0) {
         throw new RuntimeException('Backup output is empty.');
+    }
+    $fileSize = backup_verify($partPath, $useGzip, $rawBytes, hash_final($hash));
+
+    // link + unlink is an atomic no-replace publish. PHP rename() can silently
+    // overwrite an existing destination on POSIX, even after a file_exists check.
+    if (!@link($partPath, $outPath)) {
+        throw new RuntimeException('Cannot publish backup without overwriting an existing file.');
+    }
+    clearstatcache(true, $outPath);
+    if (!is_file($outPath) || @filesize($outPath) !== $fileSize) {
+        throw new RuntimeException('Final backup verification failed.');
     }
 
     $realOutPath = realpath($outPath);
@@ -191,7 +244,7 @@ try {
 
     foreach (array_merge(glob($realBackupDir . DIRECTORY_SEPARATOR . '*.sql.gz') ?: [], glob($realBackupDir . DIRECTORY_SEPARATOR . '*.sql') ?: []) as $oldFile) {
         $realOld = realpath($oldFile);
-        if ($realOld === false || !is_file($realOld) || strpos($realOld, $prefix) !== 0) {
+        if (is_link($oldFile) || $realOld === false || !is_file($realOld) || strpos($realOld, $prefix) !== 0) {
             continue;
         }
         if ($realOutPath !== false && $realOld === $realOutPath) {
@@ -216,19 +269,14 @@ try {
         }
     }
     if (is_resource($outHandle)) {
-        if ($useGzip) {
-            @gzclose($outHandle);
-        } else {
-            @fclose($outHandle);
-        }
+        @fclose($outHandle);
     }
     if (is_resource($process)) {
         @proc_close($process);
     }
     @unlink($defaultsFile);
-    @unlink($stderrFile);
-    if (!$success && is_file($outPath)) {
-        @unlink($outPath);
+    if ($partPath !== null) {
+        @unlink($partPath);
     }
 }
 
