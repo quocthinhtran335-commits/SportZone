@@ -210,7 +210,7 @@ function a_product_save(array $d, array $admin = []): array {
     $vIn = $d['variants'] ?? null;
     if (!is_array($vIn) || !$vIn) fail('Sản phẩm cần có ít nhất một biến thể (size/quy cách).');
     if (count($vIn) > 80) fail('Tối đa 80 biến thể cho một sản phẩm.');
-    $variants = []; $seenSku = []; $seenOpt = [];
+    $variants = []; $seenSku = []; $seenOpt = []; $seenIds = [];
     foreach (array_values($vIn) as $n => $v) {
         if (!is_array($v)) fail('Dữ liệu biến thể không hợp lệ.');
         $row = 'Biến thể #' . ($n + 1);
@@ -223,8 +223,12 @@ function a_product_save(array $d, array $admin = []): array {
         if ($compare !== null && $compare < $price) fail($row . ': giá gốc phải lớn hơn hoặc bằng giá bán (hoặc để trống).');
         $weight = num_opt($v, 'weightGrams', 0, 1000000, $row . ' · Khối lượng') ?? 0;
         $vid = num_opt($v, 'id', 1, 2147483647);
+        if ($vid !== null) {
+            if (isset($seenIds[$vid])) fail('Biến thể #' . $vid . ' bị lặp trong form.');
+            $seenIds[$vid] = true;
+        }
         $stock = $vid ? null : (num_opt($v, 'stock', 0, 1000000, $row . ' · Tồn ban đầu') ?? 0);
-        $k1 = mb_strtolower($sku, 'UTF-8'); $k2 = mb_strtolower($size . '|' . $color, 'UTF-8');
+        $k1 = mb_strtolower($sku, 'UTF-8'); $k2 = serialize([mb_strtolower($size, 'UTF-8'), mb_strtolower($color, 'UTF-8')]);
         if (isset($seenSku[$k1])) fail('SKU "' . $sku . '" bị lặp trong form.');
         if (isset($seenOpt[$k2])) fail('Size/màu "' . $size . ' / ' . $color . '" bị lặp trong form.');
         $seenSku[$k1] = $seenOpt[$k2] = true;
@@ -268,19 +272,24 @@ function a_product_save(array $d, array $admin = []): array {
         foreach ($ids as $vid) {
             $r = one('SELECT * FROM Product_Variants WHERE variant_id=? AND product_id=? FOR UPDATE', [$vid, $pid]);
             if (!$r) fail('Biến thể #' . $vid . ' không thuộc sản phẩm này.', 404);
-            $r['has_orders'] = (bool)one('SELECT 1 AS x FROM Order_Items WHERE variant_id=? LIMIT 1', [$vid]);
             $cur[$vid] = $r;
         }
         foreach ($variants as $v) {
             if ($v['id']) {
                 $old = $cur[$v['id']];
-                if ($old['has_orders'] && (mb_strtolower($old['sku']) !== mb_strtolower($v['sku']) || $old['size'] !== $v['size'] || $old['color'] !== $v['color']))
-                    fail('Biến thể ' . $old['sku'] . ' đã có đơn hàng nên không được đổi SKU, size hoặc màu. Hãy ngừng bán biến thể này và tạo biến thể mới.');
-                if ($old['sku'] !== $v['sku'] && one('SELECT variant_id FROM Product_Variants WHERE sku=? AND variant_id<>?', [$v['sku'], $v['id']])) fail('SKU "' . $v['sku'] . '" đã tồn tại.', 409);
-                query('UPDATE Product_Variants SET sku=?,size=?,color=?,price=?,compare_at_price=?,weight_grams=?,is_active=? WHERE variant_id=?',
-                    [$v['sku'], $v['size'], $v['color'], $v['price'], $v['compare'], $v['weight'], (int)$v['active'], $v['id']]);
+                // Giỏ khách giữ variant_id ngay cả khi biến thể chưa từng có đơn.
+                if ($old['sku'] !== $v['sku'] || $old['size'] !== $v['size'] || $old['color'] !== $v['color']) {
+                    fail('Không đổi SKU, size hoặc màu của biến thể đã lưu (' . $old['sku']
+                        . '). Hãy tắt Đang bán ở biến thể cũ và tạo biến thể mới với SKU và cặp size/màu chưa dùng.',
+                        409, 'VARIANT_IDENTITY_LOCKED');
+                }
+                query('UPDATE Product_Variants SET price=?,compare_at_price=?,weight_grams=?,is_active=? WHERE variant_id=?',
+                    [$v['price'], $v['compare'], $v['weight'], (int)$v['active'], $v['id']]);
             } else {
                 if (one('SELECT variant_id FROM Product_Variants WHERE sku=?', [$v['sku']])) fail('SKU "' . $v['sku'] . '" đã tồn tại.', 409);
+                if (one('SELECT variant_id FROM Product_Variants WHERE product_id=? AND size=? AND color=?', [$pid, $v['size'], $v['color']])) {
+                    fail('Size/màu "' . $v['size'] . ' / ' . $v['color'] . '" đã tồn tại trong sản phẩm.', 409);
+                }
                 query('INSERT INTO Product_Variants (product_id,sku,size,color,price,compare_at_price,stock_quantity,weight_grams,is_active) VALUES (?,?,?,?,?,?,?,?,?)',
                     [$pid, $v['sku'], $v['size'], $v['color'], $v['price'], $v['compare'], $v['stock'], $v['weight'], (int)$v['active']]);
                 $vid = (int)db()->lastInsertId();

@@ -83,14 +83,13 @@ try {
 
     foreach (['size' => '43', 'color' => 'Xanh', 'sku' => 'SHOE-NEW'] as $field => $replacement) {
         foreach ([1, 2] as $count) {
-            scenario("R1: đổi $field, $count biến thể", function () use ($field, $replacement, $count, $admin) {
+            scenario("R1: đổi $field, $count biến thể", function () use ($field, $replacement, $count) {
                 if ($count === 2) query('INSERT INTO Cart_Items (user_id,variant_id,quantity) VALUES (9800,9801,1)');
                 coupon_apply(['code' => 'FLASH']);
                 $stale = confirmation();
-                $variant = ['id' => 9800, 'sku' => 'SHOE-A', 'size' => '42', 'color' => 'Đỏ', 'price' => 500000];
-                $variant[$field] = $replacement;
-                a_product_save(['id' => 9800, 'name' => 'Giày thử', 'slug' => 'test-r1', 'categoryId' => 9800,
-                    'targetGroup' => 'UNISEX', 'status' => 'ACTIVE', 'variants' => [$variant]], $admin);
+                // Admin không còn đổi định danh tại chỗ. Mô phỏng thay đổi ngoài ứng dụng
+                // trên DB thử để giữ lớp bảo vệ khi dữ liệu đổi sau lúc xác nhận.
+                query('UPDATE Product_Variants SET ' . $field . '=? WHERE variant_id=?', [$replacement, 9800]);
                 failed_order($stale);
                 $order = checkout_place(confirmation());
                 $item = one('SELECT i.sku_snapshot,i.size_snapshot,i.color_snapshot FROM Order_Items i

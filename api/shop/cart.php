@@ -5,10 +5,17 @@ function cart_variant_active(array $v): bool {
     return $v['is_active'] && $v['category_active'] && $v['status'] === 'ACTIVE';
 }
 
-// Dùng cùng điều kiện cho dòng giỏ (đã chuẩn hóa) và biến thể khóa lúc checkout.
+// Dùng cùng điều kiện cho dòng giỏ và biến thể đang khóa lúc checkout.
+function cart_purchase_issue(array $v, int $qty): ?string {
+    if (!($v['active'] ?? cart_variant_active($v))) return 'UNAVAILABLE';
+    $stock = (int)($v['stock'] ?? $v['stock_quantity']);
+    if ($stock <= 0) return 'OUT_OF_STOCK';
+    if ($qty < 1 || $qty > min(10, $stock)) return 'QUANTITY';
+    return null;
+}
+
 function cart_can_buy(array $v, int $qty): bool {
-    return ($v['active'] ?? cart_variant_active($v))
-        && $qty >= 1 && $qty <= min(10, (int)($v['stock'] ?? $v['stock_quantity']));
+    return cart_purchase_issue($v, $qty) === null;
 }
 
 function cart_rows(?array $u): array {
@@ -19,7 +26,8 @@ function cart_rows(?array $u): array {
         $v=one("SELECT v.*,p.slug,p.name,p.status,c.is_active AS category_active,(SELECT image_url FROM Product_Images i WHERE i.product_id=p.product_id ORDER BY i.is_primary DESC,i.sort_order,i.image_id LIMIT 1) AS image FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id LEFT JOIN Categories c ON c.category_id=p.category_id WHERE v.variant_id=?",[$r['variant_id']]);
         if(!$v) continue;
         $image=trim((string)($v['image']??''));
-        $out[]=['variantId'=>(int)$v['variant_id'],'productId'=>(int)$v['product_id'],'id'=>$v['slug'],'name'=>$v['name'],'image'=>product_image_url_is_public($image)?$image:'assets/icons/product-placeholder.svg','sku'=>$v['sku'],'rawSize'=>$v['size'],'color'=>$v['color'],
+        $issue = cart_purchase_issue($v, (int)$r['quantity']);
+        $out[]=['canBuy'=>$issue===null,'purchaseIssue'=>$issue,'variantId'=>(int)$v['variant_id'],'productId'=>(int)$v['product_id'],'id'=>$v['slug'],'name'=>$v['name'],'image'=>product_image_url_is_public($image)?$image:'assets/icons/product-placeholder.svg','sku'=>$v['sku'],'rawSize'=>$v['size'],'color'=>$v['color'],
             'size'=>$v['size'].($v['color']==='DEFAULT'?'':' / '.$v['color']),'qty'=>(int)$r['quantity'],'price'=>(int)$v['price'],'stock'=>(int)$v['stock_quantity'],'active'=>cart_variant_active($v)];
     }
     return $out;
