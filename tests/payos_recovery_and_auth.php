@@ -79,6 +79,17 @@ function create_payos_order(int $orderId, string $code, int $userId, int $amount
     return one('SELECT * FROM QR_Payments WHERE payment_id=?', [$orderId]);
 }
 
+function make_lookup(array $data): array {
+    $transactions = $data['transactions'] ?? [];
+    foreach ($transactions as $index => $tx) {
+        ksort($tx, SORT_STRING);
+        $transactions[$index] = $tx;
+    }
+    $signed = $data;
+    $signed['transactions'] = json_encode($transactions, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return ['code' => '00', 'data' => $data, 'signature' => payos_signature($signed)];
+}
+
 function make_webhook(int $paymentId, int $amount, string $ref, string $dateTime = '2026-11-26 10:15:00'): array {
     $q = one('SELECT * FROM QR_Payments WHERE payment_id=?', [$paymentId]);
     $d = [
@@ -128,7 +139,7 @@ try {
                 'description' => $qr1['description'],
                 'qrCode' => $validQrPayload,
             ];
-            return ['code' => '00', 'data' => $respData, 'signature' => payos_signature($respData)];
+            return make_lookup($respData);
         }
         throw new RuntimeException("Unexpected payos_http call: $method $path");
     };
@@ -155,13 +166,12 @@ try {
             return ['code' => '231', 'desc' => 'Payment link already exists'];
         }
         if ($method === 'GET' && $path === '/v2/payment-requests/' . (int)$qr2['provider_order_code']) {
-            return [
-                'code' => '00',
-                'data' => [
+            $respData = [
                     'id' => $linkId2,
                     'orderCode' => (int)$qr2['provider_order_code'],
                     'amount' => 250000,
                     'amountPaid' => 250000,
+                    'amountRemaining' => 0,
                     'currency' => 'VND',
                     'status' => 'PAID',
                     'qrCode' => $validQrPayload,
@@ -172,8 +182,8 @@ try {
                         'transactionDateTime' => '2026-11-26 10:15:00',
                         'description' => 'Thanh toan ' . $qr2['description'],
                     ]],
-                ],
-            ];
+                ];
+                return make_lookup($respData);
         }
         throw new RuntimeException("Unexpected payos_http call: $method $path");
     };
@@ -201,9 +211,7 @@ try {
         }
         if ($method === 'GET' && $path === '/v2/payment-requests/' . (int)$qr3['provider_order_code']) {
             // Missing qrCode/bin and wrong accountNumber
-            return [
-                'code' => '00',
-                'data' => [
+            $respData = [
                     'id' => $linkId3,
                     'orderCode' => (int)$qr3['provider_order_code'],
                     'amount' => 300000,
@@ -211,8 +219,8 @@ try {
                     'status' => 'PENDING',
                     'accountNumber' => 'WRONGTESTACCT',
                     'description' => $qr3['description'],
-                ],
-            ];
+                ];
+                return make_lookup($respData);
         }
         throw new RuntimeException("Unexpected payos_http call: $method $path");
     };
@@ -242,13 +250,12 @@ try {
             throw new RuntimeException('Admin PayOS reconcile HTTP call must run outside DB transaction');
         }
         if ($method === 'GET' && $path === '/v2/payment-requests/' . (int)$qr3['provider_order_code']) {
-            return [
-                'code' => '00',
-                'data' => [
+            $respData = [
                     'id' => $linkId3,
                     'orderCode' => (int)$qr3['provider_order_code'],
                     'amount' => 300000,
                     'amountPaid' => 300000,
+                    'amountRemaining' => 0,
                     'currency' => 'VND',
                     'status' => 'PAID',
                     'qrCode' => $validQrPayload,
@@ -259,8 +266,8 @@ try {
                         'transactionDateTime' => '2026-11-26 11:00:00',
                         'description' => 'Thanh toan ' . $qr3['description'],
                     ]],
-                ],
-            ];
+                ];
+                return make_lookup($respData);
         }
         throw new RuntimeException("Unexpected payos_http call: $method $path");
     };
@@ -273,7 +280,13 @@ try {
     $qr4 = create_payos_order(1004, 'SZ-REC-CANCEL', 102, 180000);
     $GLOBALS['payos_http_transport'] = function (string $method, string $path, ?array $data) use ($qr4): array {
         if ($method === 'POST') return ['code' => '231', 'desc' => 'Payment link already exists'];
-        return ['code' => '00', 'data' => ['id' => 'payoslinkbad00000000000000000004', 'orderCode' => (int)$qr4['provider_order_code'], 'amount' => 180000, 'currency' => 'VND', 'status' => 'CANCELLED']];
+            return make_lookup([
+                'id' => 'payoslinkbad00000000000000000004',
+                'orderCode' => (int)$qr4['provider_order_code'],
+                'amount' => 180000,
+                'currency' => 'VND',
+                'status' => 'CANCELLED',
+            ]);
     };
     rejected(fn() => qr_payment(['id' => 'SZ-REC-CANCEL'], $customer, true), 409, 'PAYOS_NEEDS_RECONCILIATION', 'flagged order SZ-REC-CANCEL enters reconciliation');
     check(a_reconcile()['counts']['payos_reconcile'] === 1, 'SZ-REC-CANCEL appears in payos_reconcile before cancel');

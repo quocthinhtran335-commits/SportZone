@@ -179,6 +179,10 @@ function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array
         payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Phản hồi tra cứu PayOS không hợp lệ.');
         return $unverifiedMsg;
     }
+    if (!payos_verify_lookup($lookup)) {
+        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Chữ ký phản hồi tra cứu liên kết PayOS không hợp lệ.');
+        return $unverifiedMsg;
+    }
 
     $linkId = $d['id'] ?? ($d['paymentLinkId'] ?? null);
     if (!is_string($linkId) || !preg_match('/^[a-zA-Z0-9-]{16,100}$/D', $linkId)) {
@@ -194,58 +198,46 @@ function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array
     if (qr_amount($d['orderCode'] ?? null) !== (int)$qr['provider_order_code']
         || qr_amount($d['amount'] ?? null) !== $expectedAmount
         || qr_amount($d['amount'] ?? null) !== qr_amount($order['final_amount'])
-        || (array_key_exists('currency', $d) && $d['currency'] !== null && $d['currency'] !== '' && $d['currency'] !== 'VND')) {
+        || (array_key_exists('currency', $d) && $d['currency'] !== null && $d['currency'] !== '' && $d['currency'] !== 'VND')
+        || (isset($d['bin']) && $d['bin'] !== $qr['bank_id'])
+        || (isset($d['accountNumber']) && $d['accountNumber'] !== $qr['account_no'])) {
         payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Thông tin đơn hoặc số tiền trên liên kết PayOS không khớp.');
         return $unverifiedMsg;
     }
 
     $status = strtoupper((string)($d['status'] ?? ''));
 
-    // Case 1 — Verified PAID via transactions[]
-    if ($status === 'PAID' && is_array($d['transactions'] ?? null) && count($d['transactions']) > 0) {
-        if (isset($d['amountPaid']) && qr_amount($d['amountPaid']) !== $expectedAmount) {
-            payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Số tiền đã thanh toán trên PayOS không khớp đơn hàng.');
+    // Case 1 — Verified PAID via one matching transaction
+    if ($status === 'PAID') {
+        $transactions = $d['transactions'] ?? null;
+        if (qr_amount($d['amountPaid'] ?? null) !== $expectedAmount
+            || qr_amount($d['amountRemaining'] ?? null) !== 0
+            || !is_array($transactions) || count($transactions) !== 1
+            || !payos_matches_transfer($transactions[0], $qr, $expectedAmount)
+            || (isset($d['bin']) && $d['bin'] !== $qr['bank_id'])
+            || (isset($d['accountNumber']) && $d['accountNumber'] !== $qr['account_no'])) {
+            payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Bằng chứng giao dịch PAID trên PayOS không khớp đơn hàng.');
             return $unverifiedMsg;
         }
-        $verifiedTx = null;
-        $hasDuplicateTx = false;
-        foreach ($d['transactions'] as $tx) {
-            if (!is_array($tx) || !payos_matches_transfer($tx, $qr, $expectedAmount)) continue;
-            $ref = $tx['reference'];
-            if (one("SELECT payment_id FROM Payments WHERE payment_method='BANK_TRANSFER' AND transaction_id=? AND payment_id<>?", ['payos:' . $ref, $payment['payment_id']])) {
-                $hasDuplicateTx = true;
-                continue;
-            }
-            $verifiedTx = $tx;
-            break;
-        }
-        if ($verifiedTx !== null) {
-            $qrPayload = (is_string($d['qrCode'] ?? null) && strlen($d['qrCode']) >= 20 && strlen($d['qrCode']) <= 4000) ? $d['qrCode'] : $qr['qr_payload'];
-            query('UPDATE QR_Payments SET payment_link_id=?,qr_payload=?,checkout_url=? WHERE payment_id=?', [
-                $linkId, $qrPayload, 'https://pay.payos.vn/web/' . $linkId, $payment['payment_id'],
-            ]);
-            payos_mark_paid_in_tx($order, $payment, $verifiedTx['reference'], $verifiedTx['transactionDateTime'], 'Khôi phục giao dịch PayOS theo mã đối soát và xác nhận đã nhận tiền VietQR.');
-            return null;
-        }
-        if ($hasDuplicateTx) {
+        $verifiedTx = $transactions[0];
+        $ref = $verifiedTx['reference'];
+        if (one("SELECT payment_id FROM Payments WHERE payment_method='BANK_TRANSFER' AND transaction_id=? AND payment_id<>?", ['payos:' . $ref, $payment['payment_id']])) {
             payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Mã giao dịch ngân hàng trên PayOS đã được ghi nhận cho đơn khác.');
             return $unverifiedMsg;
         }
+        $qrPayload = (is_string($d['qrCode'] ?? null) && strlen($d['qrCode']) >= 20 && strlen($d['qrCode']) <= 4000) ? $d['qrCode'] : $qr['qr_payload'];
+        query('UPDATE QR_Payments SET payment_link_id=?,qr_payload=?,checkout_url=? WHERE payment_id=?', [
+            $linkId, $qrPayload, 'https://pay.payos.vn/web/' . $linkId, $payment['payment_id'],
+        ]);
+        payos_mark_paid_in_tx($order, $payment, $verifiedTx['reference'], $verifiedTx['transactionDateTime'], 'Khôi phục giao dịch PayOS theo mã đối soát và xác nhận đã nhận tiền VietQR.');
+        return null;
     }
-
     // Case 2 — Verified PENDING link with full recipient & QR evidence
     if ($status === 'PENDING'
         && ($d['bin'] ?? '') === $qr['bank_id']
         && ($d['accountNumber'] ?? '') === $qr['account_no']
         && is_string($d['qrCode'] ?? null) && strlen($d['qrCode']) >= 20 && strlen($d['qrCode']) <= 4000
         && is_string($d['description'] ?? null) && strlen($d['description']) <= 100 && stripos($d['description'], $qr['description']) !== false) {
-        if (isset($lookup['signature']) && is_string($lookup['signature']) && $lookup['signature'] !== '') {
-            $scalarData = array_filter($d, fn($v) => !is_array($v) && !is_object($v));
-            if (!payos_verify($scalarData, $lookup['signature'])) {
-                payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Chữ ký phản hồi tra cứu liên kết PayOS không hợp lệ.');
-                return $unverifiedMsg;
-            }
-        }
         query('UPDATE QR_Payments SET payment_link_id=?,description=?,qr_payload=?,checkout_url=? WHERE payment_id=?', [
             $linkId, $d['description'], $d['qrCode'], 'https://pay.payos.vn/web/' . $linkId, $payment['payment_id'],
         ]);
