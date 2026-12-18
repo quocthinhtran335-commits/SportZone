@@ -47,7 +47,7 @@ export default {
       if (!m.categories.length) return toast('Hãy tạo danh mục trước khi thêm sản phẩm.', 'bad');
 
       const varRow = v => {
-        const lock = v.has_orders, ro = lock ? 'readonly title="Biến thể đã có đơn hàng: không đổi SKU, size, màu"' : '';
+        const ro = v.variant_id ? 'readonly title="Biến thể đã lưu: không đổi SKU, size, màu"' : '';
         return html`<tr><td><input data-f="sku" value="${v.sku}" maxlength="80" required ${raw(ro)} style="min-width:150px"></td>
           <td><input data-f="size" value="${v.size}" maxlength="30" placeholder="ONE_SIZE" ${raw(ro)} style="width:84px"></td>
           <td><input data-f="color" value="${v.color === 'DEFAULT' ? '' : v.color}" maxlength="50" placeholder="DEFAULT" ${raw(ro)} style="width:96px"></td>
@@ -73,7 +73,7 @@ export default {
             ${field('Chất liệu', 'material', { value: p.material || '', attrs: 'maxlength="150"' })}</div>
           ${textarea('Mô tả', 'description', { value: p.description || '', attrs: 'maxlength="5000" rows="3"' })}
           <section><h3 style="margin-bottom:6px">Biến thể (size, màu, giá)</h3>
-            <p class="muted small" style="margin-bottom:8px">Giá bán và tồn kho nằm ở từng biến thể. Sản phẩm không chia size: để trống Size và Màu. Tồn của biến thể đã lưu chỉ đổi ở mục “Hàng còn lại trong kho”; biến thể không dùng nữa thì tắt “Đang bán”.</p>
+            <p class="muted small" style="margin-bottom:8px">Giá bán và tồn kho nằm ở từng biến thể. Sản phẩm không chia size: để trống Size và Màu. SKU, size và màu không thể đổi sau khi lưu. Để đổi quy cách, tắt “Đang bán” ở dòng cũ và thêm biến thể với SKU và cặp size/màu chưa dùng. Cập nhật tồn của dòng đã lưu ở mục “Hàng còn lại trong kho”.</p>
             <div class="tablewrap"><table class="var-table"><thead><tr><th>SKU</th><th>Size</th><th>Màu</th><th>Giá bán (đ)</th><th>Giá gốc (đ)</th><th>Nặng (g)</th><th class="num">Tồn</th><th>Bán</th><th></th></tr></thead><tbody id="vbody"></tbody></table></div>
             <button type="button" class="btn sm mt-s" id="vadd">+ Thêm biến thể</button></section>
           <section><h3 style="margin-bottom:6px">Ảnh sản phẩm</h3>
