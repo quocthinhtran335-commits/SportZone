@@ -14,6 +14,7 @@ test('C09: cùng phiếu giữ khóa sau mất mạng, phiếu mới đổi khó
     return nodes.get(name);
   }
   const root = node('root'), form = node('form'), dialog = node('#dlg');
+  form.parentElement = dialog; // The shared modal ignores replies from a replaced form.
   form.elements = { quantity: node('quantity') };
   form.inputs = { quantity: '10', note: '  Kiểm kê  ' };
   const posts = [];

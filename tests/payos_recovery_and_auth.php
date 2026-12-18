@@ -252,7 +252,7 @@ try {
 
     // Part A4: Expired flagged PayOS order can be reconciled by admin via a_payos_reconcile()
     query("UPDATE QR_Payments SET expires_at='2020-01-01 00:00:00' WHERE payment_id=1003");
-    $detailFlagged = order_detail('SZ-REC-FAIL', 'ADMIN');
+    $detailFlagged = order_detail('SZ-REC-FAIL', $admin);
     check(($detailFlagged['payments'][0]['can_payos_reconcile'] ?? false) === true && ($detailFlagged['payments'][0]['can_reject'] ?? false) === true, 'flagged PayOS payment exposes can_payos_reconcile and can_reject to ADMIN');
     $GLOBALS['payos_http_transport'] = function (string $method, string $path, ?array $data) use ($qr3, $linkId3, $validQrPayload): array {
         if (db()->inTransaction()) {

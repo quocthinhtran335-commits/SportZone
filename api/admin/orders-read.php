@@ -33,11 +33,18 @@ function cod_collection_status(?array $payment): ?string {
 }
 
 // ── Danh sách đơn ──────────────────────────────────────────────────────────
-function orders_filter(): array {
+// Chỉ chia sẻ thông tin người nhận trong lúc còn cần xử lý giao hàng.
+const STAFF_FULFILLMENT_SQL = "o.order_status IN ('PENDING','PROCESSING','SHIPPING')";
+const STAFF_COD_DUE_SQL = "CASE WHEN " . STAFF_FULFILLMENT_SQL . " AND p.payment_method='COD' AND p.payment_status='PENDING' THEN p.amount ELSE NULL END AS cod_due";
+
+function orders_filter(bool $isAdmin): array {
     $where = ['1=1']; $args = [];
     if (($q = get_str('q')) !== '') {
-        $where[] = '(o.order_code LIKE ? OR o.recipient_name LIKE ? OR o.recipient_phone LIKE ? OR u.email LIKE ?)';
-        array_push($args, like($q), like($q), like($q), like($q));
+        $where[] = $isAdmin
+            ? '(o.order_code LIKE ? OR o.recipient_name LIKE ? OR o.recipient_phone LIKE ? OR u.email LIKE ?)'
+            : '(o.order_code LIKE ? OR (' . STAFF_FULFILLMENT_SQL . ' AND (o.recipient_name LIKE ? OR o.recipient_phone LIKE ?)))';
+        array_push($args, like($q), like($q), like($q));
+        if ($isAdmin) $args[] = like($q);
     }
     if (($s = get_enum('status', ORDER_STATUSES)) !== '') { $where[] = 'o.order_status=?'; $args[] = $s; }
     if (($s = get_enum('pay', ['PENDING', 'SUCCESS', 'FAILED', 'CANCELLED'])) !== '') { $where[] = 'p.payment_status=?'; $args[] = $s; }
@@ -50,13 +57,19 @@ function orders_filter(): array {
 const ORDERS_FROM = 'FROM Orders o JOIN Users u ON u.user_id=o.user_id LEFT JOIN Payments p ON p.payment_id=%PAY% LEFT JOIN Shipments s ON s.order_id=o.order_id';
 function orders_from(): string { return str_replace('%PAY%', eff_payment_sql('o'), ORDERS_FROM); }
 
-function a_orders(): array {
+function a_orders(array $actor): array {
+    require_staff_or_admin_actor($actor);
+    $isAdmin = (($actor['role'] ?? '') === 'ADMIN');
     [$page, $size, $offset] = page_args(20);
-    [$w, $args] = orders_filter();
+    [$w, $args] = orders_filter($isAdmin);
     $from = orders_from();
     $total = (int)one("SELECT COUNT(*) n $from WHERE $w", $args)['n'];
-    $rows = query("SELECT o.order_id,o.order_code,o.order_status,o.total_amount,o.discount_amount,o.shipping_fee,o.final_amount,o.coupon_code_snapshot,o.recipient_name,o.recipient_phone,o.created_at,
-        u.user_id,u.email,u.full_name AS user_name,p.payment_id,p.payment_method,p.payment_status,p.transaction_id,s.shipping_status,s.carrier_name,s.tracking_number,
+    $active = STAFF_FULFILLMENT_SQL;
+    $privateCols = $isAdmin
+        ? 'o.total_amount,o.discount_amount,o.shipping_fee,o.final_amount,o.coupon_code_snapshot,o.recipient_name,o.recipient_phone,u.user_id,u.email,u.full_name AS user_name,p.payment_id,p.transaction_id'
+        : "CASE WHEN $active THEN o.recipient_name END AS recipient_name, CASE WHEN $active THEN o.recipient_phone END AS recipient_phone";
+    $rows = query("SELECT o.order_id,o.order_code,o.order_status,o.created_at,$privateCols,
+        p.payment_method,p.payment_status,s.shipping_status,s.carrier_name,s.tracking_number,
         (SELECT COALESCE(SUM(oi.quantity),0) FROM Order_Items oi WHERE oi.order_id=o.order_id) AS item_qty
         $from WHERE $w ORDER BY o.order_id DESC LIMIT $size OFFSET $offset", $args)->fetchAll();
     $rows = array_map(fn($r) => cast($r, ['order_id', 'total_amount', 'discount_amount', 'shipping_fee', 'final_amount', 'user_id', 'payment_id', 'item_qty'], [], ['created_at']), $rows);
@@ -68,9 +81,49 @@ function a_orders(): array {
 }
 
 // ── Chi tiết đơn ───────────────────────────────────────────────────────────
-function a_order(?array $actor = null): array { return order_detail(get_str('code', 40), (string)($actor['role'] ?? 'ADMIN')); }
+function a_order(array $actor): array { return order_detail(get_str('code', 40), $actor); }
 
-function order_detail(string $code, string $role = 'ADMIN'): array {
+function order_detail_staff(string $code): array {
+    $active = STAFF_FULFILLMENT_SQL;
+    $due = STAFF_COD_DUE_SQL;
+    $o = one("SELECT o.order_id,o.order_code,o.order_status,o.created_at,o.delivered_at,o.cancelled_at,
+        CASE WHEN $active THEN o.recipient_name END AS recipient_name,
+        CASE WHEN $active THEN o.recipient_phone END AS recipient_phone,
+        CASE WHEN $active THEN o.shipping_address END AS shipping_address,
+        CASE WHEN $active THEN o.customer_note END AS customer_note,
+        p.payment_method,p.payment_status,$due
+        FROM Orders o LEFT JOIN Payments p ON p.payment_id=" . eff_payment_sql('o') . ' WHERE o.order_code=?', [$code]);
+    if (!$o) fail('Không tìm thấy đơn hàng.', 404);
+    $orderId = (int)$o['order_id'];
+    $method = $o['payment_method'];
+    $status = $o['payment_status'];
+    $fulfillment = ['payment_method' => $method, 'payment_status' => $status, 'cod_due' => $o['cod_due'] === null ? null : (int)$o['cod_due']];
+    unset($o['payment_method'], $o['payment_status'], $o['cod_due']);
+    $items = query('SELECT oi.product_name_snapshot,oi.sku_snapshot,oi.size_snapshot,oi.color_snapshot,oi.quantity,
+        (SELECT i.image_url FROM Product_Images i WHERE i.product_id=v.product_id ORDER BY i.is_primary DESC,i.sort_order,i.image_id LIMIT 1) AS image
+        FROM Order_Items oi JOIN Product_Variants v ON v.variant_id=oi.variant_id WHERE oi.order_id=? ORDER BY oi.order_item_id', [$orderId])->fetchAll();
+    $ship = one('SELECT shipping_status,carrier_name,tracking_number,shipped_at,estimated_delivery_at,delivered_at FROM Shipments WHERE order_id=?', [$orderId]);
+    $track = query('SELECT status_update,created_at FROM Order_Tracking WHERE order_id=? ORDER BY tracking_id DESC', [$orderId])->fetchAll();
+    $pending = $o['order_status'] === 'PENDING';
+    $confirm = $pending && ($method === 'COD' || $status === 'SUCCESS');
+    return [
+        'order' => cast($o, ['order_id'], [], ['created_at', 'delivered_at', 'cancelled_at']),
+        'items' => array_map(fn($i) => cast($i, ['quantity']), $items),
+        'fulfillment' => $fulfillment,
+        'shipment' => $ship ? cast($ship, [], [], ['shipped_at', 'estimated_delivery_at', 'delivered_at']) : null,
+        'tracking' => array_map(fn($t) => cast($t, [], [], ['created_at']), $track),
+        'allowed' => [
+            'confirm' => $confirm,
+            'confirm_blocked' => $pending && !$confirm ? ($method ? 'Đơn chuyển khoản: cần xác nhận đã nhận tiền trước khi xử lý.' : 'Đơn chưa có thông tin thanh toán.') : null,
+            'cancel' => false,
+            'ship' => ship_next($o['order_status'], $ship['shipping_status'] ?? null, false),
+        ],
+    ];
+}
+
+function order_detail(string $code, array $actor): array {
+    require_staff_or_admin_actor($actor);
+    if (($actor['role'] ?? '') !== 'ADMIN') return order_detail_staff($code);
     $o = one('SELECT o.*,u.email,u.full_name AS user_name,u.phone AS user_phone,u.status AS user_status FROM Orders o JOIN Users u ON u.user_id=o.user_id WHERE o.order_code=?', [$code]);
     if (!$o) fail('Không tìm thấy đơn hàng.', 404);
     $oid = (int)$o['order_id'];
@@ -83,7 +136,7 @@ function order_detail(string $code, string $role = 'ADMIN'): array {
 
     $st = $o['order_status'];
     $active = order_is_active($st);
-    $isAdmin = ($role === 'ADMIN');
+    $isAdmin = true;
     $qrByPayId = [];
     if ($pays) {
         $payIds = array_map(fn($x) => (int)$x['payment_id'], $pays);
@@ -155,8 +208,9 @@ function order_detail(string $code, string $role = 'ADMIN'): array {
 }
 
 // ── Danh sách vận chuyển theo công đoạn ───────────────────────────────────
-function a_shipments(?array $actor = null): array {
-    $isAdmin = (($actor['role'] ?? 'ADMIN') === 'ADMIN');
+function a_shipments(array $actor): array {
+    require_staff_or_admin_actor($actor);
+    $isAdmin = (($actor['role'] ?? '') === 'ADMIN');
     $stage = get_enum('stage', ['prepare', 'shipping', 'failed', 'done', 'returned']) ?: 'prepare';
     $cond = [
         'prepare' => "o.order_status='PROCESSING'",
@@ -166,11 +220,15 @@ function a_shipments(?array $actor = null): array {
         'returned' => "s.shipping_status='RETURNED'",
     ];
     $from = orders_from();
-    $rows = query("SELECT o.order_id,o.order_code,o.order_status,o.recipient_name,o.recipient_phone,o.shipping_address,o.final_amount,o.created_at,o.delivered_at AS order_delivered_at,
+    $active = STAFF_FULFILLMENT_SQL;
+    $privateCols = $isAdmin
+        ? 'o.recipient_name,o.recipient_phone,o.shipping_address,o.final_amount'
+        : "CASE WHEN $active THEN o.recipient_name END AS recipient_name, CASE WHEN $active THEN o.recipient_phone END AS recipient_phone, CASE WHEN $active THEN o.shipping_address END AS shipping_address," . STAFF_COD_DUE_SQL;
+    $rows = query("SELECT o.order_id,o.order_code,o.order_status,$privateCols,o.created_at,o.delivered_at AS order_delivered_at,
         p.payment_method,p.payment_status,s.shipping_status,s.carrier_name,s.tracking_number,s.shipped_at,s.estimated_delivery_at,s.delivered_at
         $from WHERE {$cond[$stage]} ORDER BY " . ($stage === 'done' || $stage === 'returned' ? 'o.order_id DESC LIMIT 60' : 'o.order_id ASC LIMIT 200'))->fetchAll();
     $rows = array_map(function ($r) use ($isAdmin) {
-        $r = cast($r, ['order_id', 'final_amount'], [], ['created_at', 'order_delivered_at', 'shipped_at', 'estimated_delivery_at', 'delivered_at']);
+        $r = cast($r, ['order_id', 'final_amount', 'cod_due'], [], ['created_at', 'order_delivered_at', 'shipped_at', 'estimated_delivery_at', 'delivered_at']);
         $r['next'] = ship_next($r['order_status'], $r['shipping_status'], $isAdmin);
         return $r;
     }, $rows);

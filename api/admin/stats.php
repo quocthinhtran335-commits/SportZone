@@ -81,22 +81,31 @@ function a_stats(): array {
 }
 
 // Số việc cần xử lý (dùng cho trang tổng quan và huy hiệu trên menu).
-function attention_counts(): array {
+function attention_counts(bool $includeAdmin = true): array {
     $att = one("SELECT
         (SELECT COUNT(*) FROM Orders WHERE order_status='PENDING') AS pending_orders,
         (SELECT COUNT(*) FROM Orders WHERE order_status='PROCESSING') AS to_ship,
         (SELECT COUNT(*) FROM Orders WHERE order_status='SHIPPING') AS shipping,
         (SELECT COUNT(*) FROM Orders o JOIN Shipments s ON s.order_id=o.order_id WHERE o.order_status='SHIPPING' AND s.shipping_status='FAILED') AS ship_failed,
         (SELECT COUNT(*) FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.is_active=1 AND p.status='ACTIVE' AND v.stock_quantity=0) AS out_stock,
-        (SELECT COUNT(*) FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.is_active=1 AND p.status='ACTIVE' AND v.stock_quantity>0 AND v.stock_quantity<=5) AS low_stock,
+        (SELECT COUNT(*) FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.is_active=1 AND p.status='ACTIVE' AND v.stock_quantity>0 AND v.stock_quantity<=5) AS low_stock");
+    $operational = [
+        'pendingOrders' => (int)$att['pending_orders'], 'toShip' => (int)$att['to_ship'], 'shipping' => (int)$att['shipping'], 'shipFailed' => (int)$att['ship_failed'],
+        'outStock' => (int)$att['out_stock'], 'lowStock' => (int)$att['low_stock'],
+    ];
+    // Nhân viên chỉ nhận số việc vận hành; không chạy báo cáo đối soát hay đếm liên hệ.
+    if (!$includeAdmin) return $operational;
+    $adminCounts = one("SELECT
         (SELECT COUNT(*) FROM Contact_Messages WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 7 DAY)) AS new_contacts,
         (SELECT COUNT(*) FROM Returns WHERE status IN ('REQUESTED','RECEIVED')) AS return_pending");
     $rc = recon_counts();
-    return [
-        'pendingOrders' => (int)$att['pending_orders'], 'toShip' => (int)$att['to_ship'], 'shipping' => (int)$att['shipping'], 'shipFailed' => (int)$att['ship_failed'],
-        'outStock' => (int)$att['out_stock'], 'lowStock' => (int)$att['low_stock'], 'newContacts' => (int)$att['new_contacts'], 'returnPending' => (int)$att['return_pending'],
+    return $operational + [
+        'newContacts' => (int)$adminCounts['new_contacts'], 'returnPending' => (int)$adminCounts['return_pending'],
         'codUncollected' => $rc['cod_uncollected'], 'bankWaiting' => $rc['bank_waiting'], 'refundPending' => $rc['refund_pending'] + $rc['need_refund'],
         'mismatch' => $rc['amount_mismatch'] + $rc['no_payment'] + $rc['cancelled_pending'] + $rc['payos_reconcile'],
     ];
 }
-function a_badges(): array { return attention_counts(); }
+function a_badges(array $actor): array {
+    require_staff_or_admin_actor($actor);
+    return attention_counts($actor['role'] === 'ADMIN');
+}

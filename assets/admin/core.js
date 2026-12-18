@@ -14,7 +14,8 @@ export const debounce = (fn, ms = 300) => { let t; return (...a) => { clearTimeo
 export const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
 
 // ── API ────────────────────────────────────────────────────────────────────
-export class ApiError extends Error { constructor(m, status) { super(m); this.status = status; } }
+export class ApiError extends Error { constructor(m, status, code = '') { super(m); this.status = status; this.code = code; } }
+const RECOVERABLE_AUTH = new Set(['CSRF_INVALID', 'SESSION_REPLACED']);
 // Đường dẫn API: trang nhân viên đặt window.SZ_API_PATH='../api/staff.php' trước khi nạp module này.
 const API_BASE = window.SZ_API_PATH || '../api/admin.php';
 export const api = {
@@ -27,8 +28,8 @@ export const api = {
     try { j = await r.json(); }
     catch { throw new ApiError('PHP chưa hoạt động. Hãy mở trang qua http://localhost/SportZone/admin/admin.html (Apache của XAMPP), không mở trực tiếp file.', r.status); }
     if (!r.ok || !j.ok) {
-      if ((r.status === 401 || r.status === 403) && api.onAuthLost && !/CSRF|Phiên/.test(j.error || '')) api.onAuthLost(j.error, r.status);
-      throw new ApiError(j.error || 'Có lỗi xảy ra.', r.status);
+      if ((r.status === 401 || r.status === 403) && !RECOVERABLE_AUTH.has(j.code)) api.onAuthLost?.(j.error, r.status);
+      throw new ApiError(j.error || 'Có lỗi xảy ra.', r.status, j.code);
     }
     return j.data;
   },
@@ -130,25 +131,29 @@ export function openDialog({ title, body, size = 'md', submit = 'Lưu', danger =
     <div class="dlg-body">${body}<p class="form-error" role="alert" hidden></p></div>
     ${footer ? html`<footer><button type="button" class="btn" data-close>${cancel}</button><button class="btn ${danger ? 'danger solid' : 'primary'}" data-submit>${submit}</button></footer>` : ''}</form>`);
   const form = $('form', d), errBox = $('.form-error', d);
+  const ownsDialog = () => d.open && form.parentElement === d;
+  let submitting = false;
   form.addEventListener('click', e => { if (e.target.closest('[data-close]')) d.close(); });
   form.addEventListener('submit', async e => {
     e.preventDefault();
+    if (!ownsDialog() || submitting) return;
     if (!onSubmit) return d.close();
+    submitting = true;
     const btn = $('[data-submit]', form); errBox.hidden = true; if (btn) btn.disabled = true;
-    try { await onSubmit(form, formObj(form)); d.close(); }
-    catch (err) { errBox.textContent = err.message || 'Có lỗi xảy ra.'; errBox.hidden = false; errBox.scrollIntoView({ block: 'nearest' }); }
-    finally { if (btn) btn.disabled = false; }
+    try { await onSubmit(form, formObj(form)); if (ownsDialog()) d.close(); }
+    catch (err) { if (ownsDialog()) { errBox.textContent = err.message || 'Có lỗi xảy ra.'; errBox.hidden = false; errBox.scrollIntoView({ block: 'nearest' }); } }
+    finally { submitting = false; if (btn) btn.disabled = false; }
   });
   if (!d.open) d.showModal();
   onOpen?.(form, d);
   const first = $('input:not([type=hidden]):not([readonly]),select,textarea', form); if (first && matchMedia('(pointer:fine)').matches) first.focus();
-  return { form, close: () => d.close() };
+  return { form, close: () => { if (ownsDialog()) d.close(); } };
 }
 
 export const drawer = {
-  el: $('#drawer'), onClick: null,
+  el: $('#drawer'), onClick: null, revision: 0,
   open(title, body, onClick) {
-    const d = drawer.el; drawer.onClick = onClick || null;
+    const d = drawer.el; drawer.onClick = onClick || null; drawer.revision++;
     mount(d, html`<header><h2 id="drawer-title">${title}</h2><button type="button" class="x" data-close aria-label="Đóng">×</button></header><div class="drawer-body">${body}</div>`);
     if (!d.open) d.showModal();
   },
@@ -159,6 +164,7 @@ export const drawer = {
   },
   close() { drawer.el.close(); },
 };
+drawer.el.addEventListener('close', () => { if (!drawer.el.open) { drawer.revision++; drawer.onClick = null; } });
 drawer.el.addEventListener('click', e => { if (e.target.closest('[data-close]')) return drawer.close(); drawer.onClick?.(e); });
 
 export function confirmBox({ title, message, ok = 'Xác nhận', danger = false }) {

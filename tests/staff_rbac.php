@@ -14,7 +14,7 @@ $schema = preg_replace('/^CREATE DATABASE[^\n]*\n/m', '', $schema);
 $schema = preg_replace('/^USE [^\n]*\n/m', '', $schema);
 db()->exec($schema);
 
-foreach (['lib', 'orders-read', 'orders-actions', 'inventory'] as $module) {
+foreach (['lib', 'orders-read', 'orders-actions', 'inventory', 'stats'] as $module) {
     require __DIR__ . '/../api/admin/' . $module . '.php';
 }
 $_SESSION = [];
@@ -84,10 +84,10 @@ try {
     rejected(fn() => a_ship_update(['code' => 'SZ-RBAC-FAIL', 'status' => 'IN_TRANSIT'], $customer), 403, 'CUSTOMER bị chặn a_ship_update (403)');
 
     // ── Kiểm tra order_detail & a_shipments cho STAFF ───────────────────────
-    $dPendStaff = order_detail('SZ-RBAC-PEND', 'STAFF');
+    $dPendStaff = order_detail('SZ-RBAC-PEND', $staff);
     check($dPendStaff['allowed']['cancel'] === false, 'order_detail STAFF không cho phép cancel đơn PENDING');
 
-    $dFailStaff = order_detail('SZ-RBAC-FAIL', 'STAFF');
+    $dFailStaff = order_detail('SZ-RBAC-FAIL', $staff);
     check(!in_array('RETURNED', $dFailStaff['allowed']['ship'], true), 'order_detail STAFF ẩn RETURNED khỏi allowed.ship');
     check(in_array('IN_TRANSIT', $dFailStaff['allowed']['ship'], true), 'order_detail STAFF vẫn cho phép giao lại IN_TRANSIT');
     check($dFailStaff['allowed']['cancel'] === false, 'order_detail STAFF có allowed.cancel === false');
@@ -105,10 +105,66 @@ try {
     check($failRowStaff !== null && !in_array('RETURNED', $failRowStaff['next'], true), 'a_shipments($staff) không có RETURNED trong next');
     check(in_array('IN_TRANSIT', $failRowStaff['next'], true), 'a_shipments($staff) vẫn có IN_TRANSIT trong next');
 
+    // ── API chỉ trả các trường cần cho nghiệp vụ; không rò dữ liệu qua các danh sách khác ──
+    rejected(fn() => a_badges($customer), 403, 'huy hiệu từ chối vai trò ngoài ADMIN/STAFF');
+    rejected(fn() => a_inventory($customer), 403, 'kho từ chối vai trò ngoài ADMIN/STAFF');
+    rejected(fn() => order_detail('SZ-RBAC-FAIL', $customer), 403, 'chi tiết quản trị từ chối vai trò ngoài ADMIN/STAFF');
+    $staffBadges = a_badges($staff);
+    check(array_keys($staffBadges) === ['pendingOrders','toShip','shipping','shipFailed','outStock','lowStock'],
+        'huy hiệu STAFF chỉ có các số đếm vận hành');
+    check(count(array_intersect(['codUncollected','bankWaiting','refundPending','mismatch'], array_keys(a_badges($admin)))) === 4,
+        'ADMIN vẫn thấy đủ huy hiệu đối soát');
+    $_GET = ['q' => 'RBAC-SKU-9001'];
+    $staffInventory = a_inventory($staff);
+    $adminInventory = a_inventory($admin);
+    check($staffInventory['rows'][0]['sku'] === 'RBAC-SKU-9001' && $staffInventory['rows'][0]['stock_quantity'] === 10
+        && !array_key_exists('price', $staffInventory['rows'][0]) && !array_key_exists('value', $staffInventory['summary']),
+        'tồn kho STAFF có SKU/số lượng nhưng không có đơn giá hoặc định giá');
+    check($adminInventory['rows'][0]['price'] === 500000 && isset($adminInventory['summary']['value']), 'ADMIN có đủ số liệu giá kho');
+    $_GET = ['id' => '9001'];
+    $staffHistory = a_inventory_history($staff);
+    $adminHistory = a_inventory_history($admin);
+    check($staffHistory['rows'][0]['order_code'] !== null && !array_key_exists('note', $staffHistory['rows'][0])
+        && !array_key_exists('created_by_name', $staffHistory['rows'][0]) && $adminHistory['rows'][0]['created_by_name'] === 'Customer RBAC',
+        'lịch sử kho STAFF giữ mã đơn nhưng không có ghi chú/tên tài khoản');
+    $_GET = ['q' => 'cust-rbac@example.com'];
+    check(a_orders($staff)['total'] === 0 && a_orders($admin)['total'] === 5, 'chỉ ADMIN lọc danh sách đơn bằng email tài khoản');
+    $_GET = ['q' => '0900000001'];
+    check(a_orders($staff)['total'] === 3 && a_orders($admin)['total'] === 5, 'STAFF chỉ tìm theo số điện thoại người nhận của đơn cần xử lý');
+    $_GET = ['q' => 'SZ-RBAC-FAIL'];
+    $staffRow = a_orders($staff)['rows'][0];
+    check(array_keys($staffRow) === ['order_id','order_code','order_status','created_at','recipient_name','recipient_phone','payment_method','payment_status','shipping_status','carrier_name','tracking_number','item_qty'],
+        'danh sách đơn STAFF chỉ có cột đã duyệt');
+    check($staffRow['recipient_phone'] === '0900000001' && $staffRow['item_qty'] === 2 && $staffRow['payment_status'] === 'SUCCESS',
+        'STAFF vẫn xem được số lượng, số người nhận và trạng thái thanh toán để xử lý');
+    check(!array_key_exists('final_amount', $failRowStaff) && $failRowStaff['cod_due'] === null && $failRowStaff['shipping_address'] === '123 Đường Test',
+        'vận chuyển STAFF chỉ có địa chỉ tác nghiệp, không gửi tổng tiền chuyển khoản');
+    $_GET = ['stage' => 'prepare'];
+    $procRows = array_column(a_shipments($staff)['rows'], null, 'order_code');
+    check($procRows['SZ-RBAC-PROC']['cod_due'] === 1000000, 'vận chuyển STAFF có tiền COD cần thu của đơn đang xử lý');
+    $_GET = ['stage' => 'done'];
+    $doneRows = array_column(a_shipments($staff)['rows'], null, 'order_code');
+    check($doneRows['SZ-RBAC-DELV']['recipient_phone'] === null && $doneRows['SZ-RBAC-DELV']['shipping_address'] === null,
+        'vận chuyển STAFF không có PII người nhận sau khi đã giao');
+    check(array_keys($dFailStaff) === ['order','items','fulfillment','shipment','tracking','allowed']
+        && array_keys($dFailStaff['items'][0]) === ['product_name_snapshot','sku_snapshot','size_snapshot','color_snapshot','quantity','image']
+        && array_keys($dFailStaff['fulfillment']) === ['payment_method','payment_status','cod_due']
+        && !array_key_exists('checkout_key', $dFailStaff['order']) && !array_key_exists('email', $dFailStaff['order']),
+        'chi tiết đơn STAFF không có thanh toán thô, hủy/hoàn tiền, giá sản phẩm hoặc PII tài khoản');
+    check($dPendStaff['fulfillment']['cod_due'] === 500000 && $dFailStaff['fulfillment']['cod_due'] === null,
+        'chi tiết STAFF chỉ có tiền COD chưa thu khi cần giao');
+    $dDeliveredStaff = order_detail('SZ-RBAC-DELV', $staff);
+    check($dDeliveredStaff['order']['shipping_address'] === null && $dDeliveredStaff['order']['recipient_phone'] === null,
+        'chi tiết đã giao không tiết lộ thông tin liên hệ người nhận');
+    check(order_detail('SZ-RBAC-FAIL', $admin)['payments'][0]['transaction_id'] === 'TXN-RBAC-9003',
+        'chi tiết ADMIN vẫn có mã giao dịch');
+
     // ── STAFF được phép xác nhận đơn COD và cập nhật vận chuyển hợp lệ ─────
     $confirmed = a_order_confirm(['code' => 'SZ-RBAC-PEND'], $staff);
     check($confirmed['order']['order_status'] === 'PROCESSING', 'STAFF xác nhận được đơn COD PENDING -> PROCESSING');
     check($confirmed['allowed']['cancel'] === false, 'Kết quả a_order_confirm cho STAFF có allowed.cancel === false');
+    check(!array_key_exists('payments', $confirmed) && !array_key_exists('final_amount', $confirmed['order']),
+        'phản hồi ghi STAFF xác nhận đơn vẫn giới hạn dữ liệu');
 
     $s1 = a_ship_update(['code' => 'SZ-RBAC-PROC', 'status' => 'PENDING', 'carrier' => 'GHN', 'tracking' => 'GHN-PROC-1'], $staff);
     check($s1['shipment']['shipping_status'] === 'PENDING' && $s1['order']['order_status'] === 'PROCESSING', 'STAFF tạo vận đơn PENDING');
@@ -127,6 +183,8 @@ try {
 
     $s6 = a_ship_update(['code' => 'SZ-RBAC-PROC', 'status' => 'DELIVERED'], $staff);
     check($s6['shipment']['shipping_status'] === 'DELIVERED' && $s6['order']['order_status'] === 'DELIVERED', 'STAFF chuyển IN_TRANSIT -> DELIVERED');
+    check($s6['order']['recipient_phone'] === null && $s6['fulfillment']['cod_due'] === null && !array_key_exists('note', $s6['tracking'][0]),
+        'phản hồi ghi STAFF đã giao không có PII, tiền COD hay ghi chú lịch sử');
 
     // ── STAFF bị từ chối (403) với thao tác hoàn kho, hủy đơn, tiền, kho ────
     rejected(
@@ -159,7 +217,7 @@ try {
     rejected(fn() => a_pay_reject(['paymentId' => 9001, 'reason' => 'Từ chối thử'], $staff), 403, 'STAFF bị chặn a_pay_reject (403)');
 
     // ── ADMIN được phép thực hiện đầy đủ các thao tác quản trị ──────────────
-    $dFailAdmin = order_detail('SZ-RBAC-FAIL', 'ADMIN');
+    $dFailAdmin = order_detail('SZ-RBAC-FAIL', $admin);
     check(in_array('RETURNED', $dFailAdmin['allowed']['ship'], true), 'order_detail ADMIN vẫn có RETURNED trong allowed.ship');
 
     $retShip = a_ship_update(['code' => 'SZ-RBAC-FAIL', 'status' => 'RETURNED', 'restockConfirmed' => true, 'note' => 'Khách từ chối nhận'], $admin);

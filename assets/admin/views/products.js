@@ -39,8 +39,13 @@ export default {
     }
 
     // ── Biểu mẫu thêm/sửa ───────────────────────────────────────────────────
+    let editSequence = 0;
     async function edit(id) {
-      const d = id ? await api.get('product', { id }) : null;
+      const my = ++editSequence;
+      let d = null;
+      try { if (id) d = await api.get('product', { id }); }
+      catch (err) { if (my === editSequence && root.isConnected) throw err; return; }
+      if (my !== editSequence || !root.isConnected) return;
       const p = d ? d.product : { status: 'ACTIVE', target_group: 'UNISEX', category_id: '', brand_id: '' };
       let variants = d ? d.variants.map(v => ({ ...v })) : [newVariant()];
       let images = d ? d.images.map(i => ({ id: i.image_id, url: i.image_url, alt: i.alt_text ?? null, primary: i.is_primary })) : [];

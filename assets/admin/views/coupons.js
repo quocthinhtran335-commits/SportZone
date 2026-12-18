@@ -1,5 +1,6 @@
 // Chức năng 13 — Mã giảm giá. Máy chủ khóa dòng khi sửa; mã đã có đơn chỉ tắt chứ không xóa, không đổi tên mã.
 import { api, html, raw, mount, $, openDialog, confirmBox, toast, money, num, dt, toInput, vnToday, table, tabs, field, select, badge } from '../core.js';
+import { loadRegion } from '../load-region.js';
 
 const STATE = { ACTIVE: ['ok', 'Đang áp dụng'], SCHEDULED: ['info', 'Chưa bắt đầu'], EXPIRED: ['', 'Đã hết hạn'], DISABLED: ['warn', 'Đang tắt'], EXHAUSTED: ['bad', 'Hết lượt dùng'] };
 const TYPE = { PERCENT: 'Giảm theo %', FIXED: 'Giảm số tiền', FREE_SHIPPING: 'Miễn phí vận chuyển' };
@@ -18,12 +19,8 @@ export default {
       <div id="cp-tabs"></div><div id="cp-list"></div></div>`);
     const list = $('#cp-list', root);
 
-    async function load() {
-      list.classList.add('loading');
-      try { rows = (await api.get('coupons')).rows; }
-      catch (e) { mount(list, html`<div class="notice bad" role="alert">${e.message}</div>`); list.classList.remove('loading'); return; }
-      list.classList.remove('loading'); draw();
-    }
+    const fetchList = loadRegion(list, 'coupons', value => { rows = value.rows; draw(); });
+    const load = delay => fetchList({}, delay);
     function draw() {
       const counts = {}; rows.forEach(r => { counts[r.state] = (counts[r.state] || 0) + 1; });
       mount($('#cp-tabs', root), tabs(FILTERS.map(([v, label]) => ({ v, label, count: v ? counts[v] || 0 : rows.length })), st.filter, 'data-filter'));
@@ -82,8 +79,13 @@ export default {
       });
     }
 
+    let usageSequence = 0;
     async function usage(c) {
-      const d = await api.get('coupon_usage', { id: c.coupon_id });
+      const my = ++usageSequence;
+      const d = await api.get('coupon_usage', { id: c.coupon_id }).catch(err => {
+        if (my === usageSequence && root.isConnected) throw err;
+      });
+      if (!d || my !== usageSequence || !root.isConnected) return;
       const L = { RESERVED: ['warn', 'Đang giữ chỗ'], USED: ['ok', 'Đã dùng'], RELEASED: ['', 'Đã trả lại'] };
       openDialog({
         title: 'Lượt dùng · ' + c.code, size: 'lg', footer: false,
@@ -100,11 +102,12 @@ export default {
     }
 
     root.addEventListener('click', async e => {
-      const t = e.target.closest('[data-filter]'); if (t) { st.filter = t.dataset.filter; return draw(); }
+      const t = e.target.closest('[data-filter]'); if (t) { st.filter = t.dataset.filter; if (list.ariaBusy !== 'true') draw(); return; }
       const b = e.target.closest('[data-act]'); if (!b) return;
       const c = rows.find(r => r.coupon_id === Number(b.dataset.id));
       b.disabled = true;
       try {
+        if (b.dataset.act !== 'usage') usageSequence++;
         if (b.dataset.act === 'new') form(null);
         else if (b.dataset.act === 'edit') form(c);
         else if (b.dataset.act === 'usage') await usage(c);
@@ -119,7 +122,7 @@ export default {
       try { await api.post('coupon_toggle', { id: Number(id), isActive: want }); toast(want ? 'Đã bật mã giảm giá' : 'Đã tắt mã giảm giá'); await load(); }
       catch (err) { box.checked = !want; toast(err.message, 'bad'); } finally { box.disabled = false; }
     });
-    root.addEventListener('input', e => { if (e.target.name === 'q' && e.target.closest('.filters')) { st.q = e.target.value.trim(); draw(); } });
+    root.addEventListener('input', e => { if (e.target.name === 'q' && e.target.closest('.filters')) { st.q = e.target.value.trim(); if (list.ariaBusy !== 'true') draw(); } });
     await load();
   },
 };

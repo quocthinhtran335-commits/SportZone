@@ -163,7 +163,7 @@ try {
     check($bankConfirmed['payments'][0]['payment_status'] === 'SUCCESS', 'Chuyển khoản đủ số tiền và mã GD được xác nhận SUCCESS');
 
     // 2.3 COD đang chờ đối soát: không được hoàn tất trả hàng
-    $detailWait = order_detail('SZ-T2-COD-WAIT');
+    $detailWait = order_detail('SZ-T2-COD-WAIT', $admin);
     check($detailWait['cod_status'] === 'PENDING_RECONCILIATION', 'Đơn COD PENDING trả về cod_status=PENDING_RECONCILIATION');
     check($detailWait['returns'][0]['can_complete'] === false && $detailWait['returns'][0]['can_receive_cod_wait'] === true, 'Đơn COD chờ đối soát khóa hoàn tất trả hàng');
     rejected(fn() => a_return_approve(['code' => 'SZ-T2-COD-WAIT'], $admin), 409, 'COD chờ đối soát không thể hoàn tất trả hàng');
@@ -174,7 +174,7 @@ try {
 
     // 2.4 COD đã thu tiền rồi trả hàng -> tạo đúng 1 yêu cầu hoàn tiền, bấm duyệt 2 lần vẫn chỉ 1
     a_pay_confirm(['paymentId' => 9503, 'amount' => 530000, 'transactionId' => 'COD-RECV-03'], $admin);
-    $paidDetail = order_detail('SZ-T2-COD-PAID');
+    $paidDetail = order_detail('SZ-T2-COD-PAID', $admin);
     check($paidDetail['cod_status'] === 'COLLECTED' && $paidDetail['returns'][0]['can_complete'] === true, 'COD đã thu trả về cod_status=COLLECTED và cho phép hoàn tất');
     $retPaid = a_return_approve(['code' => 'SZ-T2-COD-PAID'], $admin);
     check($retPaid['order']['order_status'] === 'RETURNED' && $retPaid['returns'][0]['status'] === 'COMPLETED', 'COD đã thu hoàn tất trả hàng');
@@ -186,7 +186,7 @@ try {
 
     // 2.5 COD xác nhận chưa thu -> hoàn tất trả hàng nhập kho nhưng KHÔNG tạo khoản hoàn
     a_pay_reject(['paymentId' => 9504, 'reason' => 'Đối soát xác nhận chưa thu tiền COD'], $admin);
-    $unpaidDetail = order_detail('SZ-T2-COD-UNPAID');
+    $unpaidDetail = order_detail('SZ-T2-COD-UNPAID', $admin);
     check($unpaidDetail['cod_status'] === 'NOT_COLLECTED' && $unpaidDetail['returns'][0]['can_complete'] === true, 'COD chưa thu trả về cod_status=NOT_COLLECTED và cho phép hoàn tất');
     $retUnpaid = a_return_approve(['code' => 'SZ-T2-COD-UNPAID'], $admin);
     check($retUnpaid['order']['order_status'] === 'RETURNED' && $retUnpaid['returns'][0]['status'] === 'COMPLETED', 'COD chưa thu hoàn tất trả hàng');

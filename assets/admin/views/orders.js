@@ -88,9 +88,11 @@ export default {
       const ra = e.target.closest('[data-rapprove]');
       if (ra) {
         if (ra.disabled) return;
-        if (!await confirmBox({ title: 'Duyệt yêu cầu hoàn hàng #' + ra.dataset.rapprove + '?', message: 'Hệ thống sẽ cộng hàng vào kho và tạo yêu cầu hoàn tiền ở trạng thái chờ xác nhận (nếu đơn đã thu tiền). Đơn chuyển sang “Đã trả hàng”.', ok: 'Duyệt hoàn hàng' })) return;
         ra.disabled = true;
-        try { await api.post('return_approve', { code: ra.dataset.rapprove }); toast('Đã hoàn tất trả hàng'); loadReturns(); load(); refreshBadges(); }
+        try {
+          if (!await confirmBox({ title: 'Duyệt yêu cầu hoàn hàng #' + ra.dataset.rapprove + '?', message: 'Hệ thống sẽ cộng hàng vào kho và tạo yêu cầu hoàn tiền ở trạng thái chờ xác nhận (nếu đơn đã thu tiền). Đơn chuyển sang “Đã trả hàng”.', ok: 'Duyệt hoàn hàng' })) return;
+          await api.post('return_approve', { code: ra.dataset.rapprove }); toast('Đã hoàn tất trả hàng'); loadReturns(); load(); refreshBadges();
+        }
         catch (err) { toast(err.message, 'bad'); }
         finally { ra.disabled = false; }
         return;

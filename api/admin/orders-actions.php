@@ -10,12 +10,6 @@ if (!function_exists('require_admin_actor')) {
         if (($actor['role'] ?? '') !== 'ADMIN') fail($msg, 403);
     }
 }
-if (!function_exists('require_staff_or_admin_actor')) {
-    function require_staff_or_admin_actor(array $actor): void {
-        if (!in_array($actor['role'] ?? '', ['STAFF', 'ADMIN'], true)) fail('Khu vực chỉ dành cho nhân viên và quản trị viên.', 403);
-    }
-}
-
 // ── Khóa đơn và các bản ghi liên quan (dùng trong transaction) ────────────
 function lock_order(string $code): array {
     $o = one('SELECT * FROM Orders WHERE order_code=? FOR UPDATE', [$code]);
@@ -74,7 +68,7 @@ function a_order_confirm(array $d, array $admin): array {
             'payment_method' => $p['payment_method'],
         ]);
     });
-    return order_detail($code, (string)($admin['role'] ?? 'ADMIN'));
+    return order_detail($code, $admin);
 }
 
 function a_order_cancel(array $d, array $admin): array {
@@ -97,7 +91,7 @@ function a_order_cancel(array $d, array $admin): array {
             'refund_method' => $method,
         ]);
     });
-    return order_detail($code);
+    return order_detail($code, $admin);
 }
 
 // ── Chức năng 16: xác thực thanh toán ─────────────────────────────────────
@@ -144,7 +138,7 @@ function a_pay_confirm(array $d, array $admin): array {
         ]);
         return $o['order_code'];
     });
-    return order_detail($code);
+    return order_detail($code, $admin);
 }
 
 function a_pay_reject(array $d, array $admin): array {
@@ -176,7 +170,7 @@ function a_pay_reject(array $d, array $admin): array {
         ]);
         return $o['order_code'];
     });
-    return order_detail($code);
+    return order_detail($code, $admin);
 }
 
 function a_payos_reconcile(array $d, array $admin): array {
@@ -235,7 +229,7 @@ function a_payos_reconcile(array $d, array $admin): array {
     if ($res['err'] !== null) {
         fail($res['err'], 409, 'PAYOS_NEEDS_RECONCILIATION');
     }
-    return order_detail($res['code']);
+    return order_detail($res['code'], $admin);
 }
 
 // ── Hoàn tiền ──────────────────────────────────────────────────────────────
@@ -296,7 +290,7 @@ function a_refund_create(array $d, array $admin): array {
         ]);
         return ['code' => $o['order_code'], 'duplicate' => false];
     });
-    return order_detail($result['code']) + ['duplicate' => $result['duplicate']];
+    return order_detail($result['code'], $admin) + ['duplicate' => $result['duplicate']];
 }
 
 function a_refund_update(array $d, array $admin): array {
@@ -329,7 +323,7 @@ function a_refund_update(array $d, array $admin): array {
         ]);
         return $o['order_code'];
     });
-    return order_detail($code);
+    return order_detail($code, $admin);
 }
 
 // ── Chức năng 17: cập nhật vận chuyển (đồng bộ Shipments ↔ Orders) ────────
@@ -398,7 +392,7 @@ function a_ship_update(array $d, array $admin): array {
             'note' => $note,
         ]);
     });
-    return order_detail($code, (string)($admin['role'] ?? 'ADMIN'));
+    return order_detail($code, $admin);
 }
 
 // ── Hoàn hàng theo yêu cầu của khách ──────────────────────────────────────
@@ -430,7 +424,7 @@ function a_return_receive(array $d, array $admin): array {
             'note' => $adminNote,
         ]);
     });
-    return order_detail($code);
+    return order_detail($code, $admin);
 }
 
 function a_return_reject(array $d, array $admin): array {
@@ -450,7 +444,7 @@ function a_return_reject(array $d, array $admin): array {
             'note' => $note,
         ]);
     });
-    return order_detail($code);
+    return order_detail($code, $admin);
 }
 
 function a_return_approve(array $d, array $admin): array {
@@ -511,5 +505,5 @@ function a_return_approve(array $d, array $admin): array {
             'item_count' => count($items),
         ]);
     });
-    return order_detail($code);
+    return order_detail($code, $admin);
 }

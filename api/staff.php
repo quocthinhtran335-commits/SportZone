@@ -31,8 +31,7 @@ try {
             'user' => $u ? ['id' => (int)$u['user_id'], 'email' => $u['email'], 'name' => $u['full_name'], 'role' => $u['role']] : null]);
     }
 
-    $u = account(false);
-    if (!$u) fail('Chưa đăng nhập.', 401);
+    $u = account();
     if (!in_array($u['role'], ['STAFF', 'ADMIN'], true)) fail('Khu vực chỉ dành cho nhân viên và quản trị viên.', 403);
 
     if ($method === 'GET') {
@@ -41,7 +40,7 @@ try {
     }
     if ($method !== 'POST') fail('Phương thức không được hỗ trợ.', 405);
     if (!isset(STAFF_POST[$action])) fail('Thao tác này chỉ quản trị viên mới được thực hiện.', 403);
-    if (!hash_equals($_SESSION['csrf'], $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '')) fail('Phiên làm việc thay đổi. Vui lòng tải lại trang.', 403);
+    if (!hash_equals($_SESSION['csrf'], $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '')) fail('Phiên làm việc thay đổi. Vui lòng tải lại trang.', 403, 'CSRF_INVALID');
     $data = read_json_body(256 * 1024);
     out(call_user_func(STAFF_POST[$action], $data, $u));
 } catch (Throwable $e) {

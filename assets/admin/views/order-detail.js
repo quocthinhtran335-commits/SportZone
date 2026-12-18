@@ -144,10 +144,17 @@ function payBox(p, d) {
 }
 
 // ── Mở ngăn và xử lý thao tác ──────────────────────────────────────────────
+let orderOpenSequence = 0;
 export async function openOrder(code, { onChange } = {}) {
-  let d = await api.get('order', { code });
+  const my = ++orderOpenSequence, origin = location.hash, revision = drawer.revision;
+  const current = () => my === orderOpenSequence && origin === location.hash;
+  let d;
+  try { d = await api.get('order', { code }); }
+  catch (err) { if (current() && drawer.revision === revision) toast(err.message, 'bad'); return; }
+  if (!current() || drawer.revision !== revision) return;
   let busy = false;
-  const update = (nd, msg) => { d = nd; drawer.set(view(d)); if (msg) toast(msg); onChange?.(d); };
+  const owned = () => origin === location.hash && drawer.el.open && drawer.onClick === handleAction;
+  const update = (nd, msg) => { d = nd; if (owned()) drawer.set(view(d)); if (msg) toast(msg); onChange?.(d); };
   const o = () => d.order;
 
   async function run(b) {
@@ -237,10 +244,11 @@ export async function openOrder(code, { onChange } = {}) {
     }
   }
 
-  drawer.open('Chi tiết đơn hàng', view(d), async e => {
-    const b = e.target.closest('[data-act]'); if (!b || busy) return;
+  async function handleAction(e) {
+    const b = e.target.closest('[data-act]'); if (!b || busy || !owned()) return;
     busy = true; b.disabled = true;
     try { await run(b); } catch (err) { toast(err.message, 'bad'); }
     finally { busy = false; b.disabled = false; }
-  });
+  }
+  drawer.open('Chi tiết đơn hàng', view(d), handleAction);
 }

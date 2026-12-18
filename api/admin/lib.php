@@ -13,6 +13,12 @@ function out($data = null): void {
     exit;
 }
 
+if (!function_exists('require_staff_or_admin_actor')) {
+    function require_staff_or_admin_actor(array $actor): void {
+        if (!in_array($actor['role'] ?? '', ['STAFF', 'ADMIN'], true)) fail('Khu vực chỉ dành cho nhân viên và quản trị viên.', 403);
+    }
+}
+
 // ── Đọc và kiểm tra dữ liệu vào ────────────────────────────────────────────
 function str_in(array $d, string $k, int $max, int $min = 1, string $label = ''): string {
     $label = $label ?: $k;

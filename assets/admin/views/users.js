@@ -4,10 +4,40 @@ import { loadRegion } from '../load-region.js';
 
 const ROLE_TONE = { ADMIN: 'info', STAFF: 'warn', CUSTOMER: '' };
 
+function showTemporaryPassword(password) {
+  return new Promise(resolve => {
+    openDialog({ title: 'Mật khẩu tạm', size: 'sm', footer: false,
+      body: html`<div class="stack"><p>Gửi mật khẩu này cho khách qua kênh an toàn và yêu cầu đổi ngay sau khi đăng nhập.</p><p class="mono" data-temp-password style="font-size:22px;letter-spacing:.06em;user-select:all;padding:12px;border:1px dashed currentColor;border-radius:8px;text-align:center">${password}</p><p class="muted small">Mật khẩu chỉ hiển thị lần này. Đóng hộp thoại là không xem lại được.</p><div class="actions"><button type="button" class="btn" data-copy-password>Sao chép</button><button type="button" class="btn primary" data-close>Đã ghi lại</button></div><p role="status" data-copy-status></p></div>`,
+      onOpen(form, dialog) {
+        $('header [data-close]', form)?.remove();
+        const cancel = e => e.preventDefault();
+        const backdrop = e => { if (e.target === dialog) e.stopImmediatePropagation(); };
+        dialog.addEventListener('cancel', cancel);
+        dialog.addEventListener('click', backdrop, true);
+        dialog.addEventListener('close', () => {
+          dialog.removeEventListener('cancel', cancel);
+          dialog.removeEventListener('click', backdrop, true);
+          $('[data-temp-password]', form).textContent = '';
+          resolve();
+        }, { once: true });
+        const button = $('[data-copy-password]', form), status = $('[data-copy-status]', form);
+        button.focus();
+        button.addEventListener('click', async () => {
+          if (button.disabled) return;
+          button.disabled = true;
+          try { await copyText(password); status.textContent = 'Đã sao chép mật khẩu.'; }
+          catch (err) { status.textContent = err.message; }
+          finally { button.disabled = false; }
+        });
+      },
+    });
+  });
+}
+
 export default {
   async render({ root, refreshBadges }) {
     const st = { page: 1, q: '', role: '', status: '' };
-    let me = null;
+    let me = null, drawerSequence = 0;
     mount(root, html`<div id="us-kpi"></div><div class="panel mt"><div id="us-filters"></div><div id="us-list"></div></div>`);
     const list = $('#us-list', root);
     mount($('#us-filters', root), html`<div class="filters">
@@ -58,26 +88,46 @@ export default {
         ], d.orders, { empty: 'Chưa có đơn hàng.' })}</section></div>`;
     };
     async function open(id) {
-      let d = await api.get('user', { id });
-      drawer.open('Tài khoản #' + id, view(d), async e => {
+      const sequence = ++drawerSequence;
+      const isLatest = () => sequence === drawerSequence && root.isConnected;
+      let d;
+      try { d = await api.get('user', { id }); }
+      catch (err) { if (isLatest()) toast(err.message, 'bad'); return; }
+      if (!isLatest()) return;
+
+      let busy = false;
+      const isCurrent = () => root.isConnected && drawer.el.open && drawer.onClick === handleAction;
+      const setBusy = value => {
+        busy = value;
+        if (isCurrent()) drawer.el.querySelectorAll('[data-uact]').forEach(btn => { btn.disabled = value; });
+      };
+      async function handleAction(e) {
         if (e.target.closest('[data-close-link]')) return drawer.close();
-        const b = e.target.closest('[data-uact]'); if (!b) return;
+        const b = e.target.closest('[data-uact]');
+        if (!b || busy || !isCurrent()) return;
+        setBusy(true);
         const u = d.user, a = b.dataset.uact;
-        const apply = async patch => { d = await api.post('user_update', { id, ...patch }); drawer.set(view(d)); load(); refreshBadges(); };
+        const apply = async patch => {
+          d = await api.post('user_update', { id, ...patch });
+          if (isCurrent()) { drawer.set(view(d)); setBusy(true); }
+          if (root.isConnected) { load(); refreshBadges(); }
+        };
         try {
-          if (a === 'ban' && await confirmBox({ title: 'Khóa tài khoản?', message: `${u.email} sẽ bị đăng xuất ngay và không đăng nhập hoặc đặt hàng được cho đến khi mở khóa.`, ok: 'Khóa tài khoản', danger: true })) { await apply({ status: 'BANNED' }); toast('Đã khóa tài khoản'); }
+          if (a === 'ban' && await confirmBox({ title: 'Khóa tài khoản?', message: `${u.email} sẽ bị đăng xuất ngay và không đăng nhập hoặc đặt hàng được cho đến khi mở khóa.`, ok: 'Khóa tài khoản', danger: true }) && isCurrent()) { await apply({ status: 'BANNED' }); toast('Đã khóa tài khoản'); }
           else if (a === 'unban') { await apply({ status: 'ACTIVE' }); toast('Đã mở khóa tài khoản'); }
           else if (a === 'role') {
-            openDialog({ title: 'Đổi vai trò · ' + u.email, size: 'sm', submit: 'Lưu vai trò',
+            await new Promise(resolve => openDialog({ title: 'Đổi vai trò · ' + u.email, size: 'sm', submit: 'Lưu vai trò',
               body: html`<div class="stack">${select('Vai trò', 'role', Object.entries(ROLE_LABEL), u.role)}<div class="notice warn"><strong>Quản trị viên</strong> làm việc ở trang quản trị (admin.html). <strong>Nhân viên</strong> làm việc ở trang nhân viên (staff.html) với các chức năng được giới hạn: xác nhận đơn, cập nhật vận chuyển và tra cứu kho.</div></div>`,
-              onSubmit: async (f, v) => { await apply({ role: v.role }); toast('Đã đổi vai trò'); } });
-          } else if (a === 'reset' && await confirmBox({ title: 'Đặt lại mật khẩu?', message: `Hệ thống tạo mật khẩu tạm cho ${u.email}. Mật khẩu cũ và các phiên đăng nhập hiện tại bị vô hiệu. Mật khẩu mới chỉ hiện một lần.`, ok: 'Đặt lại mật khẩu' })) {
+              onOpen: (f, dialog) => dialog.addEventListener('close', resolve, { once: true }),
+              onSubmit: async (f, v) => { if (isCurrent()) { await apply({ role: v.role }); toast('Đã đổi vai trò'); } } }));
+          } else if (a === 'reset' && await confirmBox({ title: 'Đặt lại mật khẩu?', message: `Hệ thống tạo mật khẩu tạm cho ${u.email}. Mật khẩu cũ và các phiên đăng nhập hiện tại bị vô hiệu. Mật khẩu mới chỉ hiện một lần.`, ok: 'Đặt lại mật khẩu' }) && isCurrent()) {
             const r = await api.post('user_reset_password', { id });
-            openDialog({ title: 'Mật khẩu tạm', size: 'sm', cancel: 'Đã ghi lại', submit: 'Sao chép', onSubmit: async () => { await copyText(r.password); toast('Đã sao chép mật khẩu'); },
-              body: html`<div class="stack"><p>Gửi mật khẩu này cho khách qua kênh an toàn và yêu cầu đổi ngay sau khi đăng nhập.</p><p class="mono" style="font-size:22px;letter-spacing:.06em;user-select:all;padding:12px;border:1px dashed currentColor;border-radius:8px;text-align:center">${r.password}</p><p class="muted small">Mật khẩu chỉ hiển thị lần này. Đóng hộp thoại là không xem lại được.</p></div>` });
+            await showTemporaryPassword(r.password);
           }
         } catch (err) { toast(err.message, 'bad'); }
-      });
+        finally { setBusy(false); }
+      }
+      drawer.open('Tài khoản #' + id, view(d), handleAction);
     }
 
     root.addEventListener('click', async e => {

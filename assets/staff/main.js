@@ -40,9 +40,18 @@ function gate(kind) {
   $('#g-logout')?.addEventListener('click', logout);
 }
 
+let loggingOut = false;
 async function logout() {
-  try { await fetch('../api/index.php?action=logout', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': api.csrf }, body: '{}' }); } catch { /* chuyển trang dù lỗi */ }
-  location.href = 'admin-login.html?next=staff.html';
+  if (loggingOut) return;
+  loggingOut = true;
+  try {
+    const r = await fetch('../api/index.php?action=logout', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': api.csrf }, body: '{}' });
+    const j = await r.json();
+    if (!r.ok || !j?.ok) throw new Error(j?.error || 'Máy chủ chưa xác nhận đăng xuất. Vui lòng thử lại.');
+    location.href = 'admin-login.html?next=staff.html';
+  } catch (err) {
+    toast(err instanceof TypeError ? 'Không thể kết nối để đăng xuất. Vui lòng thử lại.' : (err instanceof SyntaxError ? 'Máy chủ chưa xác nhận đăng xuất. Vui lòng thử lại.' : err.message), 'bad');
+  } finally { loggingOut = false; }
 }
 
 function buildShell() {

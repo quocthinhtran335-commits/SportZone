@@ -4,18 +4,31 @@ import { api, html, raw, mount, $, openDialog, confirmBox, toast, num, table, ta
 export default {
   async render({ root }) {
     const st = { tab: 'categories' };
-    let cats = [], brands = [];
+    let cats = [], brands = [], sequence = 0, ready = false, loadError = '';
+    const deleting = new Set();
     mount(root, html`<div id="ct-tabs"></div><div class="panel" id="ct-body"></div>`);
 
     async function load() {
-      [cats, brands] = (await Promise.all([api.get('categories'), api.get('brands')])).map(x => x.rows);
+      const ticket = ++sequence;
+      try {
+        const rows = await Promise.all([api.get('categories'), api.get('brands')]);
+        if (ticket !== sequence || !root.isConnected) return;
+        [cats, brands] = rows.map(x => x.rows);
+        ready = true;
+        loadError = '';
+      } catch (err) {
+        if (ticket !== sequence || !root.isConnected) return;
+        loadError = err.message || 'Không tải được dữ liệu.';
+      }
       draw();
     }
     function draw() {
       mount($('#ct-tabs', root), tabs([{ v: 'categories', label: 'Danh mục', count: cats.length }, { v: 'brands', label: 'Thương hiệu', count: brands.length }], st.tab));
       const body = $('#ct-body', root);
+      const warning = loadError ? html`<div class="notice bad" role="alert">Không tải được danh mục và thương hiệu: ${loadError} <button type="button" class="btn sm" data-act="retry">Thử lại</button></div>` : '';
+      if (!ready) { mount(body, warning); return; }
       if (st.tab === 'categories') {
-        mount(body, html`<div class="panel-head"><h2>Danh mục sản phẩm</h2><button class="btn primary right" data-act="cat-new">+ Thêm danh mục</button>
+        mount(body, html`${warning}<div class="panel-head"><h2>Danh mục sản phẩm</h2><button class="btn primary right" data-act="cat-new">+ Thêm danh mục</button>
           <p>Danh mục đang ẩn sẽ làm sản phẩm bên trong không hiển thị ở cửa hàng. Danh mục chỉ xóa được khi không còn sản phẩm và danh mục con.</p></div>
           <div class="notice" style="margin-bottom:14px">Danh mục đang hiển thị sẽ tự động xuất hiện trong bộ lọc và liên kết tại cửa hàng (danh mục mới dùng đường dẫn <span class="mono">products.html?category=&lt;slug&gt;</span>).</div>
           ${table([
@@ -23,15 +36,15 @@ export default {
             { h: 'Sản phẩm', cls: 'num', cell: c => num(c.product_count) },
             { h: 'Danh mục con', cls: 'num', cell: c => num(c.child_count) },
             { h: 'Hiển thị', cell: c => c.is_active ? badge('ok', 'Đang hiển thị') : badge('warn', 'Đang ẩn') },
-            { h: '', cls: 'num', cell: c => html`<div class="actions"><button class="btn sm" data-act="cat-edit" data-id="${c.category_id}">Sửa</button><button class="btn sm danger" data-act="cat-del" data-id="${c.category_id}" ${raw(c.product_count || c.child_count ? 'disabled title="Còn sản phẩm hoặc danh mục con"' : '')}>Xóa</button></div>` },
+            { h: '', cls: 'num', cell: c => html`<div class="actions"><button class="btn sm" data-act="cat-edit" data-id="${c.category_id}">Sửa</button><button class="btn sm danger" data-act="cat-del" data-id="${c.category_id}" ${raw(c.product_count || c.child_count ? 'disabled title="Còn sản phẩm hoặc danh mục con"' : deleting.has('cat-del:' + c.category_id) ? 'disabled' : '')}>Xóa</button></div>` },
           ], cats, { empty: 'Chưa có danh mục.' })}`);
       } else {
-        mount(body, html`<div class="panel-head"><h2>Thương hiệu</h2><button class="btn primary right" data-act="brand-new">+ Thêm thương hiệu</button></div>
+        mount(body, html`${warning}<div class="panel-head"><h2>Thương hiệu</h2><button class="btn primary right" data-act="brand-new">+ Thêm thương hiệu</button></div>
           ${table([
             { h: 'Thương hiệu', cell: b => html`<span class="name">${b.name}</span><span class="sub mono">${b.slug}</span>` },
             { h: 'Sản phẩm', cls: 'num', cell: b => num(b.product_count) },
             { h: 'Hiển thị', cell: b => b.is_active ? badge('ok', 'Đang dùng') : badge('warn', 'Tạm ẩn') },
-            { h: '', cls: 'num', cell: b => html`<div class="actions"><button class="btn sm" data-act="brand-edit" data-id="${b.brand_id}">Sửa</button><button class="btn sm danger" data-act="brand-del" data-id="${b.brand_id}" ${raw(b.product_count ? 'disabled title="Còn sản phẩm"' : '')}>Xóa</button></div>` },
+            { h: '', cls: 'num', cell: b => html`<div class="actions"><button class="btn sm" data-act="brand-edit" data-id="${b.brand_id}">Sửa</button><button class="btn sm danger" data-act="brand-del" data-id="${b.brand_id}" ${raw(b.product_count ? 'disabled title="Còn sản phẩm"' : deleting.has('brand-del:' + b.brand_id) ? 'disabled' : '')}>Xóa</button></div>` },
           ], brands, { empty: 'Chưa có thương hiệu.' })}`);
       }
     }
@@ -61,17 +74,31 @@ export default {
 
     root.addEventListener('click', async e => {
       const t = e.target.closest('.tab'); if (t) { st.tab = t.dataset.tab; return draw(); }
-      const b = e.target.closest('[data-act]'); if (!b) return;
+      const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
       const id = Number(b.dataset.id), a = b.dataset.act;
       try {
-        if (a === 'cat-new') catForm(null);
+        if (a === 'retry') await load();
+        else if (a === 'cat-new') catForm(null);
         else if (a === 'cat-edit') catForm(cats.find(c => c.category_id === id));
         else if (a === 'brand-new') brandForm(null);
         else if (a === 'brand-edit') brandForm(brands.find(x => x.brand_id === id));
         else if (a === 'cat-del' || a === 'brand-del') {
           const isCat = a === 'cat-del', row = isCat ? cats.find(c => c.category_id === id) : brands.find(x => x.brand_id === id);
-          if (!await confirmBox({ title: 'Xóa ' + (isCat ? 'danh mục' : 'thương hiệu') + '?', message: `“${row.name}” sẽ bị xóa vĩnh viễn. Không thể hoàn tác.`, ok: 'Xóa', danger: true })) return;
-          await api.post(isCat ? 'category_delete' : 'brand_delete', { id }); resetMeta(); toast('Đã xóa'); await load();
+          const token = a + ':' + id;
+          if (!row || deleting.has(token)) return;
+          deleting.add(token); b.disabled = true;
+          try {
+            if (!await confirmBox({ title: 'Xóa ' + (isCat ? 'danh mục' : 'thương hiệu') + '?', message: `“${row.name}” sẽ bị xóa vĩnh viễn. Không thể hoàn tác.`, ok: 'Xóa', danger: true }) || !root.isConnected) return;
+            await api.post(isCat ? 'category_delete' : 'brand_delete', { id });
+            if (isCat) cats = cats.filter(c => c.category_id !== id);
+            else brands = brands.filter(b => b.brand_id !== id);
+            resetMeta(); toast('Đã xóa'); await load();
+          } finally {
+            deleting.delete(token);
+            const current = $(`[data-act="${a}"][data-id="${id}"]`, root);
+            const latest = isCat ? cats.find(c => c.category_id === id) : brands.find(b => b.brand_id === id);
+            if (current && latest) current.disabled = !!(latest.product_count || (isCat && latest.child_count));
+          }
         }
       } catch (err) { toast(err.message, 'bad'); }
     });

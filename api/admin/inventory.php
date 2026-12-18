@@ -6,7 +6,11 @@ function ledger_sql(): string {
     return '(SELECT COALESCE(SUM(m.quantity_change),0) FROM Inventory_Movements m WHERE m.variant_id=v.variant_id)';
 }
 
-function a_inventory(): array {
+function a_inventory(array $actor): array {
+    require_staff_or_admin_actor($actor);
+    $isAdmin = (($actor['role'] ?? '') === 'ADMIN');
+    $price = $isAdmin ? 'v.price,' : '';
+    $value = $isAdmin ? 'COALESCE(SUM(v.stock_quantity*v.price),0) AS value,' : '';
     [$page, $size, $offset] = page_args(25);
     $low = get_int('low', 5, 0, 10000);
     $where = ['1=1']; $args = [];
@@ -22,7 +26,7 @@ function a_inventory(): array {
     $w = implode(' AND ', $where);
     $order = ['stock_asc' => 'v.stock_quantity ASC,p.name,v.variant_id', 'stock_desc' => 'v.stock_quantity DESC,p.name,v.variant_id', 'name' => 'p.name,v.variant_id'][get_enum('sort', ['stock_asc', 'stock_desc', 'name']) ?: 'stock_asc'];
     $total = (int)one("SELECT COUNT(*) n FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE $w", $args)['n'];
-    $rows = query("SELECT v.variant_id,v.sku,v.size,v.color,v.price,v.stock_quantity,v.is_active,p.product_id,p.name AS product_name,p.status AS product_status,c.name AS category_name,b.name AS brand_name,
+    $rows = query("SELECT v.variant_id,v.sku,v.size,v.color,{$price}v.stock_quantity,v.is_active,p.product_id,p.name AS product_name,p.status AS product_status,c.name AS category_name,b.name AS brand_name,
         (SELECT i.image_url FROM Product_Images i WHERE i.product_id=p.product_id ORDER BY i.is_primary DESC,i.sort_order,i.image_id LIMIT 1) AS image,
         " . ledger_sql() . " AS ledger,
         (SELECT COALESCE(-SUM(m.quantity_change),0) FROM Inventory_Movements m WHERE m.variant_id=v.variant_id AND m.movement_type='SALE' AND m.created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 30 DAY)) AS sold_30d
@@ -30,22 +34,27 @@ function a_inventory(): array {
         WHERE $w ORDER BY $order LIMIT $size OFFSET $offset", $args)->fetchAll();
     $rows = array_map(fn($r) => cast($r, ['variant_id', 'price', 'stock_quantity', 'product_id', 'ledger', 'sold_30d'], ['is_active']), $rows);
 
-    $s = one('SELECT COUNT(*) AS variants, COALESCE(SUM(v.stock_quantity),0) AS units, COALESCE(SUM(v.stock_quantity*v.price),0) AS value,
+    $s = one('SELECT COUNT(*) AS variants, COALESCE(SUM(v.stock_quantity),0) AS units, ' . $value . '
         COALESCE(SUM(v.stock_quantity=0),0) AS out_count, COALESCE(SUM(v.stock_quantity>0 AND v.stock_quantity<=?),0) AS low_count
         FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.is_active=1 AND p.status<>\'DISCONTINUED\'', [$low]);
     $mismatch = (int)one('SELECT COUNT(*) n FROM Product_Variants v WHERE v.stock_quantity<>' . ledger_sql())['n'];
     $out = paged($rows, $total, $page, $size);
-    $out['summary'] = ['variants' => (int)$s['variants'], 'units' => (int)$s['units'], 'value' => (int)$s['value'], 'out' => (int)$s['out_count'], 'low' => (int)$s['low_count'], 'mismatch' => $mismatch, 'lowThreshold' => $low];
+    $out['summary'] = ['variants' => (int)$s['variants'], 'units' => (int)$s['units'], 'out' => (int)$s['out_count'], 'low' => (int)$s['low_count'], 'mismatch' => $mismatch, 'lowThreshold' => $low];
+    if ($isAdmin) $out['summary']['value'] = (int)$s['value'];
     return $out;
 }
 
-function a_inventory_history(): array {
+function a_inventory_history(array $actor): array {
+    require_staff_or_admin_actor($actor);
+    $isAdmin = (($actor['role'] ?? '') === 'ADMIN');
+    $auditFields = $isAdmin ? ',m.note,u.full_name AS created_by_name' : '';
+    $users = $isAdmin ? 'LEFT JOIN Users u ON u.user_id=m.created_by' : '';
     $id = get_int('id', 0, 0, 2147483647);
     $v = one('SELECT v.variant_id,v.sku,v.size,v.color,v.stock_quantity,p.name AS product_name,' . ledger_sql() . ' AS ledger FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.variant_id=?', [$id]);
     if (!$v) fail('Không tìm thấy biến thể.', 404);
-    $rows = query('SELECT m.movement_id,m.movement_type,m.quantity_change,m.note,m.created_at,u.full_name AS created_by_name,o.order_code
-        FROM Inventory_Movements m LEFT JOIN Users u ON u.user_id=m.created_by LEFT JOIN Order_Items oi ON oi.order_item_id=m.order_item_id LEFT JOIN Orders o ON o.order_id=oi.order_id
-        WHERE m.variant_id=? ORDER BY m.movement_id DESC LIMIT 100', [$id])->fetchAll();
+    $rows = query("SELECT m.movement_id,m.movement_type,m.quantity_change,m.created_at,o.order_code$auditFields
+        FROM Inventory_Movements m $users LEFT JOIN Order_Items oi ON oi.order_item_id=m.order_item_id LEFT JOIN Orders o ON o.order_id=oi.order_id
+        WHERE m.variant_id=? ORDER BY m.movement_id DESC LIMIT 100", [$id])->fetchAll();
     return [
         'variant' => cast($v, ['variant_id', 'stock_quantity', 'ledger']),
         'rows' => array_map(fn($r) => cast($r, ['movement_id', 'quantity_change'], [], ['created_at']), $rows),

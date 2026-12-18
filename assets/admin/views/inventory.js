@@ -85,8 +85,13 @@ export default {
         },
       });
     }
+    let historySequence = 0;
     async function history(r) {
-      const h = await api.get('inventory_history', { id: r.variant_id });
+      const my = ++historySequence;
+      const h = await api.get('inventory_history', { id: r.variant_id }).catch(err => {
+        if (my === historySequence && root.isConnected) throw err;
+      });
+      if (!h || my !== historySequence || !root.isConnected) return;
       openDialog({
         title: 'Lịch sử kho · ' + label(r), size: 'lg', footer: false,
         body: html`<p class="muted" style="margin-bottom:12px">Tồn hiện tại <strong>${num(h.variant.stock_quantity)}</strong> · Tổng sổ kho <strong>${num(h.variant.ledger)}</strong> ${h.variant.ledger === h.variant.stock_quantity ? badge('ok', 'Khớp') : badge('bad', 'Lệch sổ')}</p>
@@ -105,7 +110,7 @@ export default {
       const p = e.target.closest('[data-page]'); if (p) { st.page = Number(p.dataset.page); return load(); }
       const b = e.target.closest('[data-act]'); if (!b) return;
       const r = byId(b.dataset.id); if (!r) return;
-      try { if (b.dataset.act === 'history') await history(r); else stockDialog(r, b.dataset.act); } catch (err) { toast(err.message, 'bad'); }
+      try { if (b.dataset.act === 'history') await history(r); else { historySequence++; stockDialog(r, b.dataset.act); } } catch (err) { toast(err.message, 'bad'); }
     });
     const reload = () => { st.page = 1; load(300); };
     root.addEventListener('input', e => { if (e.target.name === 'q') { st.q = e.target.value.trim(); reload(); } if (e.target.name === 'low') { st.low = Math.max(0, Number(e.target.value) || 0); reload(); } });
