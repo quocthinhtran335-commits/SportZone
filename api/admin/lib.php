@@ -44,7 +44,7 @@ function str_opt(array $d, string $k, int $max, string $label = ''): ?string {
 function num_in(array $d, string $k, int $min, int $max, string $label = ''): int {
     $v = $d[$k] ?? null;
     if (is_string($v)) $v = trim($v);
-    if ($v === null || $v === '' || filter_var($v, FILTER_VALIDATE_INT) === false || (int)$v < $min || (int)$v > $max)
+    if ($v === null || $v === '' || is_bool($v) || filter_var($v, FILTER_VALIDATE_INT) === false || (int)$v < $min || (int)$v > $max)
         fail(($label ?: $k) . ' phải là số nguyên từ ' . number_format($min, 0, ',', '.') . ' đến ' . number_format($max, 0, ',', '.') . '.');
     return (int)$v;
 }
@@ -111,7 +111,7 @@ function local_to_utc(?string $v, string $label): ?string {
     if ($v === null || $v === '') return null;
     $d = false;
     foreach (['Y-m-d\TH:i', 'Y-m-d\TH:i:s', 'Y-m-d H:i'] as $f) {
-        $d = DateTime::createFromFormat($f, $v, new DateTimeZone('+07:00'));
+        $d = DateTime::createFromFormat('!' . $f, $v, new DateTimeZone('+07:00'));
         if ($d && $d->format($f) === $v) break;
         $d = false;
     }
@@ -137,17 +137,9 @@ function valid_image_url(string $u): bool {
     return product_image_url_is_public($u);
 }
 
-// ── Giao dịch có thử lại khi deadlock/timeout khóa (quy tắc backend mục A.2) ─
+// transaction() đã quản lý toàn bộ retry deadlock/timeout; không lặp thêm ở lớp admin.
 function tx(callable $fn) {
-    for ($try = 1;; $try++) {
-        try {
-            return transaction($fn);
-        } catch (PDOException $e) {
-            $no = (int)($e->errorInfo[1] ?? 0);
-            if (($no === 1213 || $no === 1205) && $try < 3) { usleep(120000 * $try); continue; }
-            throw $e;
-        }
-    }
+    return transaction($fn);
 }
 
 // Câu SQL chọn thanh toán "đại diện" của đơn: ưu tiên SUCCESS, sau đó lần thử mới nhất.

@@ -47,14 +47,17 @@ function a_coupon_save(array $d, array $admin = []): array {
     if ($type === 'FREE_SHIPPING') { $value = 0.0; }
     else {
         $raw = $d['discountValue'] ?? null;
-        if (!is_numeric($raw)) fail('Nhập giá trị giảm.');
-        $value = round((float)$raw, 2);
+        if (!is_numeric($raw) || !is_finite((float)$raw)) fail('Nhập giá trị giảm.');
+        $n = (float)$raw;
+        $value = $type === 'FIXED' ? $n : round($n, 2);
         if ($value <= 0) fail('Giá trị giảm phải lớn hơn 0.');
         if ($type === 'PERCENT' && $value > 100) fail('Giảm theo phần trăm tối đa 100%.');
-        if ($type === 'FIXED' && (float)(int)$value !== $value) fail('Giảm số tiền cố định phải là số nguyên VND.');
+        if ($type === 'FIXED' && ($n > PAYMENT_MAX_VND || floor($n) !== $n)) {
+            fail('Giảm số tiền cố định phải là số nguyên VND, tối đa ' . money_vn(PAYMENT_MAX_VND) . '.');
+        }
     }
-    $min = num_opt($d, 'minOrderValue', 0, 2000000000, 'Đơn tối thiểu') ?? 0;
-    $max = $type === 'PERCENT' ? num_opt($d, 'maxDiscountAmount', 1, 2000000000, 'Giảm tối đa') : ($type === 'FIXED' ? num_opt($d, 'maxDiscountAmount', 1, 2000000000, 'Giảm tối đa') : null);
+    $min = num_opt($d, 'minOrderValue', 0, PAYMENT_MAX_VND, 'Đơn tối thiểu') ?? 0;
+    $max = $type === 'FREE_SHIPPING' ? null : num_opt($d, 'maxDiscountAmount', 1, PAYMENT_MAX_VND, 'Giảm tối đa');
     $limit = num_opt($d, 'usageLimit', 1, 100000000, 'Tổng lượt dùng');
     $per = num_in($d, 'perUserLimit', 1, 100000, 'Lượt dùng mỗi tài khoản');
     $start = local_to_utc(str_opt($d, 'startsAt', 20, 'Bắt đầu'), 'Bắt đầu');

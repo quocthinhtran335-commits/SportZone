@@ -22,7 +22,10 @@ function coupon_calc(array $items,string $code,?array $u,bool $lock=false): arra
             $used=one("SELECT COUNT(*) AS n FROM Coupon_Usage WHERE coupon_id=? AND user_id=? AND status IN ('RESERVED','USED')".$forUpdate,[$c['coupon_id'],$u['user_id']]);
             if((int)$used['n']>=(int)$c['per_user_limit']) throw new CouponUnavailable('Bạn đã dùng hết lượt của mã giảm giá này.',$lock?409:422);
         }
-        if($c['discount_type']==='FREE_SHIPPING') $shipping=0;
+        if($c['discount_type']==='FREE_SHIPPING') {
+            if ($shipping === 0) throw new CouponUnavailable('Đơn hàng đã được miễn phí vận chuyển, không cần áp dụng mã này.', $lock ? 409 : 422);
+            $shipping=0;
+        }
         else { $discount=$c['discount_type']==='PERCENT'?(int)round($sub*(float)$c['discount_value']/100):(int)$c['discount_value']; if($c['max_discount_amount']!==null) $discount=min($discount,(int)$c['max_discount_amount']); $discount=min($discount,$sub); }
     }
     return ['sub'=>$sub,'discount'=>$discount,'shipping'=>$shipping,'total'=>$sub-$discount+$shipping,'couponId'=>$c['coupon_id']??null];

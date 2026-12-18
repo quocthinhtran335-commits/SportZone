@@ -4,6 +4,7 @@ declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 require __DIR__ . '/../api/core/bootstrap.php';
 require __DIR__ . '/../api/auth.php';
+require __DIR__ . '/../api/shop/account.php';
 
 $testDb = 'sportzone_auth_test_' . bin2hex(random_bytes(6));
 $server = new PDO("mysql:host={$config['db_host']};port={$config['db_port']};charset=utf8mb4", $config['db_user'], $config['db_password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
@@ -181,6 +182,29 @@ try {
     auth_reset_password($unvMatch[1], 'OwnerPass999!');
     check(one('SELECT email_verified_at FROM Users WHERE user_id=?', [$unv['id']])['email_verified_at'] !== null, 'đặt lại mật khẩu tự xác thực email tài khoản');
     rejected(fn() => auth_verify_email($unvVerifyTok), 'TOKEN_REVOKED', 'đặt lại mật khẩu thu hồi token xác thực cũ');
+
+    // Cả email không tồn tại và mật khẩu sai phải nhận lỗi chung, không tạo phiên.
+    $_SERVER['REMOTE_ADDR'] = '192.0.2.17';
+    $loginError = static function (string $email): array {
+        try {
+            account_login(['email' => $email, 'password' => 'wrong-fixture-password']);
+        } catch (ApiError $e) {
+            return [$e->getCode(), $e->getMessage(), $e->apiCode];
+        }
+        throw new RuntimeException('Unexpected successful fixture login');
+    };
+    $unknown = $loginError('no-account@example.test');
+    check($unknown[0] === 401 && $unknown === $loginError('user@example.com') && !isset($_SESSION['uid']),
+        'P4: email không tồn tại và mật khẩu sai cùng lỗi 401 và không tạo phiên');
+    check(RATE_LIMIT_RETENTION_MINUTES > RATE_LIMIT_MAX_WINDOW_MINUTES,
+        'P4: thời hạn dọn luôn dài hơn cửa sổ throttle lớn nhất');
+    $badWindow = false;
+    try {
+        throttle('fixture-invalid-window', 'test', 5, RATE_LIMIT_MAX_WINDOW_MINUTES + 1);
+    } catch (LogicException $e) {
+        $badWindow = true;
+    }
+    check($badWindow, 'P4: không chấp nhận cửa sổ throttle vượt giới hạn cấu hình');
 
     // Kiểm thử giới hạn đăng nhập theo tổ hợp email + IP và throttle_clear()
     for ($i = 0; $i < 10; $i++) {

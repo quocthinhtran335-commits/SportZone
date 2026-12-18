@@ -9,10 +9,25 @@ if (PHP_SAPI !== 'cli') {
 require_once dirname(__DIR__) . '/api/core/bootstrap.php';
 require_once __DIR__ . '/migrate.php';
 
+function backfill_validate_scope(mixed $before, bool $all): ?string {
+    if (($before !== null) === $all) {
+        throw new InvalidArgumentException('Chon dung mot pham vi: --before="YYYY-MM-DD HH:MM:SS" (UTC) hoac --all.');
+    }
+    if ($before === null) return null;
+    if (!is_string($before)) throw new InvalidArgumentException('Gia tri --before khong hop le.');
+    $before = trim($before);
+    $dt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $before, new DateTimeZone('UTC'));
+    if (!$dt || $dt->format('Y-m-d H:i:s') !== $before) {
+        throw new InvalidArgumentException('Gia tri --before phai dung dinh dang UTC "YYYY-MM-DD HH:MM:SS".');
+    }
+    return $before;
+}
+
 function backfill_parse_args(array $args): array {
     $confirm = false;
     $force = false;
     $before = null;
+    $all = false;
     $help = false;
 
     $count = count($args);
@@ -24,9 +39,13 @@ function backfill_parse_args(array $args): array {
             $force = true;
         } elseif ($arg === '--help' || $arg === '-h') {
             $help = true;
+        } elseif ($arg === '--all') {
+            $all = true;
         } elseif (str_starts_with($arg, '--before=')) {
+            if ($before !== null) throw new InvalidArgumentException('Chi truyen mot --before.');
             $before = substr($arg, 9);
         } elseif ($arg === '--before') {
+            if ($before !== null) throw new InvalidArgumentException('Chi truyen mot --before.');
             if ($i + 1 >= $count) {
                 throw new InvalidArgumentException('Thieu gia tri cho --before="YYYY-MM-DD HH:MM:SS".');
             }
@@ -36,18 +55,13 @@ function backfill_parse_args(array $args): array {
         }
     }
 
-    if ($before !== null) {
-        $before = trim($before);
-        $dt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $before, new DateTimeZone('UTC'));
-        if (!$dt || $dt->format('Y-m-d H:i:s') !== $before) {
-            throw new InvalidArgumentException('Gia tri --before phai dung dinh dang UTC "YYYY-MM-DD HH:MM:SS".');
-        }
-    }
+    if (!$help) $before = backfill_validate_scope($before, $all);
 
     return [
         'confirm' => $confirm,
         'force' => $force,
         'before' => $before,
+        'all' => $all,
         'help' => $help,
     ];
 }
@@ -55,14 +69,23 @@ function backfill_parse_args(array $args): array {
 function backfill_legacy_emails(array $options = []): array {
     $confirm = !empty($options['confirm']);
     $force = !empty($options['force']);
-    $before = $options['before'] ?? null;
+    $before = backfill_validate_scope($options['before'] ?? null, !empty($options['all']));
     $pdo = $options['pdo'] ?? db();
+    if ($confirm) {
+        return migrate_with_lock($pdo, static fn(): array => backfill_run($pdo, $before, true, $force));
+    }
+    return backfill_run($pdo, $before, false, $force);
+}
 
-    migrate_ensure_table($pdo);
+function backfill_run(PDO $pdo, ?string $before, bool $confirm, bool $force): array {
+    if ($confirm) migrate_ensure_table($pdo);
 
-    $existingStmt = $pdo->prepare('SELECT version, applied_at FROM schema_migrations WHERE version = ?');
-    $existingStmt->execute(['backfill_legacy_verified_emails']);
-    $existing = $existingStmt->fetch() ?: null;
+    $existing = null;
+    if (migrate_table_exists($pdo)) {
+        $existingStmt = $pdo->prepare('SELECT version, applied_at FROM schema_migrations WHERE version = ?');
+        $existingStmt->execute(['backfill_legacy_verified_emails']);
+        $existing = $existingStmt->fetch() ?: null;
+    }
 
     if ($confirm && $existing !== null && !$force) {
         throw new RuntimeException(
@@ -127,7 +150,7 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
     try {
         $opts = backfill_parse_args(array_slice($argv ?? [], 1));
         if ($opts['help']) {
-            echo "Dung: php tools/backfill-legacy-emails.php [--confirm] [--before=\"YYYY-MM-DD HH:MM:SS\"] [--force]\n";
+            echo "Dung: php tools/backfill-legacy-emails.php (--before=\"YYYY-MM-DD HH:MM:SS\" | --all) [--confirm] [--force]\n";
             echo "Mac dinh (khong co --confirm) chi chay dry-run va dem so tai khoan chua xac thuc.\n";
             exit(0);
         }

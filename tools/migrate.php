@@ -199,6 +199,38 @@ function migrate_recorded(?PDO $pdo = null): array {
     return $map;
 }
 
+// Khóa theo tên schema trên cùng máy chủ MySQL/MariaDB; không phụ thuộc thư mục checkout.
+function migrate_lock_name(PDO $pdo): string {
+    $schema = $pdo->query('SELECT IF(@@lower_case_table_names = 0, DATABASE(), LOWER(DATABASE()))')->fetchColumn();
+    if (!is_string($schema) || $schema === '') {
+        throw new RuntimeException('No database selected for migration.');
+    }
+    return 'sportzone:migrate:' . substr(hash('sha256', $schema), 0, 40);
+}
+
+function migrate_with_lock(PDO $pdo, callable $fn): array {
+    $name = migrate_lock_name($pdo);
+    $request = $pdo->prepare('SELECT GET_LOCK(?, 0)');
+    $request->execute([$name]);
+    $result = $request->fetchColumn();
+    $request->closeCursor();
+    if ((string)$result !== '1') {
+        throw new RuntimeException('Cannot acquire migration lock for this database. Wait for the other migration/backfill to finish and retry.');
+    }
+    try {
+        return $fn();
+    } finally {
+        try {
+            $release = $pdo->prepare('SELECT RELEASE_LOCK(?)');
+            $release->execute([$name]);
+            $release->closeCursor();
+        } catch (PDOException $e) {
+            // MySQL releases locks when the connection is lost. Keep the original failure, if any.
+            error_log('SportZone: could not explicitly release migration lock.');
+        }
+    }
+}
+
 function migrate_run(array $options = []): array {
     $mode = (string)($options['mode'] ?? 'apply');
     if (!in_array($mode, ['apply', 'status', 'baseline'], true)) {
@@ -248,6 +280,10 @@ function migrate_run(array $options = []): array {
         return ['mode' => 'status', 'items' => $items, 'total' => count($discovered)];
     }
 
+    return migrate_with_lock($pdo, static fn(): array => migrate_apply_locked($pdo, $mode, $discovered));
+}
+
+function migrate_apply_locked(PDO $pdo, string $mode, array $discovered): array {
     migrate_ensure_table($pdo);
     $recorded = migrate_recorded($pdo);
     $insert = $pdo->prepare('INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (?, ?, UTC_TIMESTAMP())');

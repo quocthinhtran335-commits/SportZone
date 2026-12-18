@@ -76,6 +76,12 @@ C:\xampp\php\php.exe tests/ops_security.php
 
 Kiểm tra gửi lại phiếu kho trên giao diện (Node.js, không cần MySQL): node --test tests/inventory_c09.test.mjs
 
+## Lệnh CLI và phạm vi tác động
+
+- `php tools/migrate.php` và `--baseline` dùng khóa chung theo database. Nếu đang có lượt migration hoặc backfill ghi dữ liệu, lệnh dừng và có thể chạy lại sau. `--status` chỉ đọc.
+- `php tools/cleanup.php --images` mặc định xem trước ảnh upload không còn tham chiếu. Muốn xét cả ảnh không bắt đầu bằng `admin-`, phải chọn rõ `--images --all-images --confirm-all-images`; chỉ thêm `--apply` sau khi đã xem trước và sao lưu.
+- `php tools/backfill-legacy-emails.php --before="2026-12-01 00:00:00"` xem trước tài khoản cũ được tạo đến mốc UTC đã chọn (gồm cả mốc đó). Nếu chủ đích xét mọi tài khoản chưa xác thực, dùng `--all` **thay cho** `--before`. Chỉ thêm `--confirm` để ghi dữ liệu sau khi kiểm tra kết quả. Không chạy backfill cho tài khoản mới chưa xác thực thông thường.
+
 Realtime image updates
 ----------------------
 The product image update path is implemented in `api/core/realtime.php`, `api/shop/catalog.php`, `api/admin/catalog.php`, `api/index.php`, `assets/js/modules/realtime.js`, and the product/cart renderers. The Node relay is in `realtime/`.

@@ -139,7 +139,7 @@ function change_order(array $d,array $u): void {
             if(strtotime($deliveredAt.' UTC')+7*86400<time()) fail('Đã quá thời hạn 7 ngày đổi trả kể từ khi giao hàng.');
             $reasons=return_reasons(); $rc=$d['reasonCode']??''; if(!is_string($rc)||!isset($reasons[$rc])) fail('Hãy chọn lý do hoàn hàng.');
             $rn=trim((string)($d['reasonNote']??'')); if(mb_strlen($rn)>300) $rn=mb_substr($rn,0,300);
-            if(one("SELECT return_id FROM Returns WHERE order_id=? AND status IN ('REQUESTED','RECEIVED')",[$o['order_id']])) fail('Đơn này đang có yêu cầu hoàn hàng chờ cửa hàng duyệt.');
+            if(one("SELECT return_id FROM Returns WHERE order_id=? AND status IN ('REQUESTED','APPROVED','RECEIVED')",[$o['order_id']])) fail('Đơn này đang có yêu cầu hoàn hàng chưa hoàn tất.');
             query('INSERT INTO Returns (order_id,reason) VALUES (?,?)',[$o['order_id'],'['.$rc.'] '.$reasons[$rc].($rn!==''?' — '.$rn:'')]);
             $rid=(int)db()->lastInsertId();
             $items=query('SELECT * FROM Order_Items WHERE order_id=?',[$o['order_id']])->fetchAll();
@@ -151,7 +151,21 @@ function change_order(array $d,array $u): void {
             if($p['payment_method']!=='COD'&&$p['payment_status']!=='SUCCESS') fail('Cần xác nhận đã nhận chuyển khoản trước khi xử lý.');
             $status=$next[$status]; $note='Quản trị viên cập nhật trạng thái';
             query("UPDATE Coupon_Usage SET status='USED' WHERE order_id=? AND status='RESERVED'",[$o['order_id']]);
-            if($status==='DELIVERED') query('UPDATE Orders SET delivered_at=UTC_TIMESTAMP() WHERE order_id=?',[$o['order_id']]);
+            if($status==='DELIVERED') {
+                $ship = one('SELECT shipment_id,shipping_status,delivered_at FROM Shipments WHERE order_id=? FOR UPDATE', [$o['order_id']]);
+                if ($ship && in_array($ship['shipping_status'], ['RETURNED', 'CANCELLED'], true)) {
+                    fail('Vận đơn đã hủy hoặc đã hoàn. Vui lòng kiểm tra vận chuyển trước khi xác nhận đã giao.', 409);
+                }
+                $delivered = $ship['delivered_at'] ?? one('SELECT UTC_TIMESTAMP() AS delivered_at')['delivered_at'];
+                if ($ship) {
+                    query("UPDATE Shipments SET shipping_status='DELIVERED',delivered_at=? WHERE shipment_id=?", [$delivered, $ship['shipment_id']]);
+                } else {
+                    // Luồng cũ có thể đã chuyển sang SHIPPING mà chưa nhập hãng vận chuyển.
+                    query("INSERT INTO Shipments (order_id,carrier_name,shipping_status,delivered_at) VALUES (?,?,'DELIVERED',?)",
+                        [$o['order_id'], 'Không ghi nhận', $delivered]);
+                }
+                query('UPDATE Orders SET delivered_at=? WHERE order_id=?', [$delivered, $o['order_id']]);
+            }
         }
         query('UPDATE Orders SET order_status=? WHERE order_id=?',[$status,$o['order_id']]);
         query('INSERT INTO Order_Tracking (order_id,status_update,note,changed_by) VALUES (?,?,?,?)',[$o['order_id'],$status,$note,$u['user_id']]);

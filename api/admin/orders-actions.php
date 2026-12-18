@@ -149,6 +149,9 @@ function a_pay_reject(array $d, array $admin): array {
     if (!$first) fail('Không tìm thấy thanh toán.', 404);
     $code = tx(function () use ($pid, $first, $reason, $admin) {
         $o = one('SELECT * FROM Orders WHERE order_id=? FOR UPDATE', [$first['order_id']]);
+        if (!$o || !order_is_active($o['order_status'])) {
+            fail('Không thể từ chối thanh toán của đơn đã hủy hoặc đã trả hàng.', 409, 'ORDER_CLOSED');
+        }
         $pays = lock_payments((int)$o['order_id']);
         $p = null; foreach ($pays as $x) if ((int)$x['payment_id'] === $pid) $p = $x;
         if (!$p || $p['payment_status'] !== 'PENDING') fail('Chỉ từ chối được thanh toán đang chờ xác nhận.');

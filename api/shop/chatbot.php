@@ -19,8 +19,9 @@ function chat_throttle(): void {
 
 function chat_parse_price_range(string $message): array {
     $lower = mb_strtolower($message, 'UTF-8');
+    $number = '\d{1,3}(?:\.\d{3})+|\d+(?:[.,]\d+)?';
     $normalizedText = preg_replace(
-        '/(\d+(?:[.,]\d+)?)\s*(?:-|–|—|~|đến|den|tới|toi)\s*(\d+(?:[.,]\d+)?)\s*(k|nghìn|nghin|ngàn|ngan|triệu|trieu|tr)(?![\p{L}\d])/ui',
+        '/(?<![\d.,])(' . $number . ')\s*(?:-|–|—|~|đến|den|tới|toi)\s*(' . $number . ')\s*(k|nghìn|nghin|ngàn|ngan|triệu|trieu|tr)(?![\p{L}\d])/ui',
         '$1$3 - $2$3',
         $lower
     ) ?? $lower;
@@ -28,7 +29,7 @@ function chat_parse_price_range(string $message): array {
     $pattern = '/(?<![\d.,])(?:'
         . '(\d+)\s*(?:triệu|trieu|tr)\s*(\d{1,3})(?!\d)'
         . '|(\d+(?:[.,]\d+)?)\s*(?:triệu|trieu|tr)(?![\p{L}\d])'
-        . '|(\d+(?:[.,]\d+)?)\s*(?:k|nghìn|nghin|ngàn|ngan)(?![\p{L}\d])'
+        . '|(' . $number . ')\s*(?:k|nghìn|nghin|ngàn|ngan)(?![\p{L}\d])'
         . '|(\d{1,3}(?:[.,]\d{3})+)\s*(?:đ|đồng|dong|vnđ|vnd)?(?![\p{L}\d])'
         . '|(\d{5,9})\s*(?:đ|đồng|dong|vnđ|vnd)(?![\p{L}\d])'
         . ')/ui';
@@ -38,18 +39,23 @@ function chat_parse_price_range(string $message): array {
         foreach ($matches as $match) {
             $value = 0;
             if (isset($match[1]) && $match[1] !== '') {
-                $value = (int)$match[1] * 1000000 + (int)str_pad($match[2], 6, '0');
+                $value = (float)$match[1] * 1000000 + (int)str_pad($match[2], 6, '0');
             } elseif (isset($match[3]) && $match[3] !== '') {
-                $value = (int)round((float)str_replace(',', '.', $match[3]) * 1000000);
+                $value = round((float)str_replace(',', '.', $match[3]) * 1000000);
             } elseif (isset($match[4]) && $match[4] !== '') {
-                $value = (int)round((float)str_replace(',', '.', $match[4]) * 1000);
+                // Trong giá tiếng Việt, “1.500k” là 1.500 nghìn, còn “1,5k” là 1,5 nghìn.
+                $thousands = preg_match('/^\d{1,3}(?:\.\d{3})+$/D', $match[4])
+                    ? str_replace('.', '', $match[4])
+                    : str_replace(',', '.', $match[4]);
+                $value = round((float)$thousands * 1000);
             } elseif (isset($match[5]) && $match[5] !== '') {
-                $value = (int)preg_replace('/[.,]/', '', $match[5]);
+                $value = (float)str_replace(['.', ','], '', $match[5]);
             } elseif (isset($match[6]) && $match[6] !== '') {
                 $value = (int)$match[6];
             }
-            if ($value >= 1000) {
-                $amounts[] = $value;
+            // Chừa chỗ cho phép tính ±1 đồng và biên +25% của “khoảng”.
+            if ($value >= 1000 && $value <= PHP_INT_MAX / 2) {
+                $amounts[] = (int)$value;
             }
         }
     }
@@ -66,6 +72,13 @@ function chat_parse_price_range(string $message): array {
     }
 
     $val = $amounts[0];
+    // Nhận cả cụm phủ định trước để không nhầm “không dưới” với “dưới”.
+    if (preg_match('/(?<![\p{L}])(?:không|khong)\s+(?:dưới|duoi|nhỏ hơn|nho hon)(?![\p{L}])/u', $lower)) {
+        return ['min' => $val, 'max' => null, 'hasPrice' => true, 'label' => 'tối thiểu ' . $fmt($val)];
+    }
+    if (preg_match('/(?<![\p{L}])(?:không|khong)\s+(?:trên|tren|lớn hơn|lon hon)(?![\p{L}])/u', $lower)) {
+        return ['min' => null, 'max' => $val, 'hasPrice' => true, 'label' => 'tối đa ' . $fmt($val)];
+    }
     if (preg_match('/(?:(?<![\p{L}])(?:dưới|duoi|nhỏ hơn|nho hon|không quá|khong qua|tối đa|toi da|đổ lại|do lai|trở xuống|tro xuong)(?![\p{L}])|<=|<)/u', $lower)) {
         $strict = preg_match('/(?<![\p{L}])(?:dưới|duoi|nhỏ hơn|nho hon)(?![\p{L}])|<(?![=])/u', $lower);
         return ['min' => null, 'max' => $val - (int)$strict, 'hasPrice' => true, 'label' => ($strict ? 'dưới ' : 'tối đa ') . $fmt($val)];

@@ -29,10 +29,17 @@ const formHandlers = { ...cartFormHandlers, ...authFormHandlers, 'checkout-form'
 
 function render() {
   const p = state.page;
+  // Một lần vẽ lại (ví dụ sau khi gửi đánh giá) không được đổi lựa chọn mua hàng.
+  const oldForm = p === 'product.html' ? $('#add-form') : null;
+  const selection = oldForm ? {
+    product: oldForm.dataset.product,
+    variantId: oldForm.querySelector('[name="size"]:checked')?.dataset.variantId,
+    qty: oldForm.querySelector('[name="qty"]')?.value,
+  } : null;
   const content =
     p === 'index.html' ? home()
     : (p === 'products.html' || cats.some(c => p === c[0] + '.html')) ? catalog()
-    : p === 'product.html' ? detail()
+    : p === 'product.html' ? detail(selection)
     : p === 'cart.html' ? cartPage()
     : p === 'checkout.html' ? checkout()
     : p === 'payment.html' ? (typeof window.paymentPage === 'function' ? window.paymentPage() : '')
@@ -56,6 +63,7 @@ function render() {
   );
   document.title = ($('#main h1')?.textContent || 'Trang chủ') + ' | SportZone';
   if ($('#results')) filter();
+  if ($('#add-form')) updateVariant();
   document.querySelectorAll('.nav nav a').forEach(a => {
     if (normalizePage(a.getAttribute('href')) === p) a.classList.add('active');
   });
@@ -90,6 +98,7 @@ document.addEventListener('submit', async e => {
   if (!f.id) return;
   e.preventDefault();
   if (state.busy) return;
+  if (f.id === 'add-form' && !updateVariant()) { notify('Chọn size còn hàng trước khi mua.'); return; }
   const data = Object.fromEntries(new FormData(f));
   const button = e.submitter;
   state.busy = true; if (button) button.disabled = true;
@@ -100,7 +109,8 @@ document.addEventListener('submit', async e => {
     else notify(err.message);
   } finally {
     state.busy = false;
-    if (button) button.disabled = false;
+    if (f.id === 'add-form' && f.isConnected) updateVariant();
+    else if (button) button.disabled = false;
   }
 });
 
@@ -112,7 +122,6 @@ async function start() {
     render();
     if (state.page === 'verify-email.html') runVerifyEmail();
     if (state.page === 'reset-password.html') runResetPassword();
-    if ($('#add-form')) updateVariant();
     if (state.data.warning) notify(state.data.warning);
   } catch (err) {
     document.body.innerHTML = '<main class="wrap" style="padding:50px 20px"><h1>Chưa kết nối được cửa hàng</h1><p>' + esc(err.message) + '</p><p>Bật Apache và MySQL, import database/01_install_new.sql theo hướng dẫn trong README.md rồi kiểm tra api/core/config.php.</p><button class="btn" onclick="location.reload()">Thử lại</button></main>';

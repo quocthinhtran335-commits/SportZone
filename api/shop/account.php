@@ -23,7 +23,11 @@ function account_login(array $d): void {
     throttle('auth-ip',$ip,60);
     throttle('auth-email-ip',$emailIp,10);
     $u=one('SELECT * FROM Users WHERE email=?',[$email]);
-    if(!$u||!password_verify($password,$u['password_hash'])||$u['status']!=='ACTIVE') fail('Email hoặc mật khẩu không đúng, hoặc tài khoản bị khóa.',401);
+    // Chuỗi bcrypt giả, không gắn với tài khoản. Dùng cùng cost mặc định
+    // với mật khẩu mới trên bản PHP hiện tại (10 trước PHP 8.4, 12 từ PHP 8.4).
+    $hash = $u['password_hash'] ?? sprintf('$2y$%02d$U71.qlJpW6t5dcI6CAAYUOJJfklOawedvUrJrrEjgB5KgjuK2Irzq', PASSWORD_BCRYPT_DEFAULT_COST);
+    $verified = password_verify($password, $hash);
+    if (!$u || !$verified || $u['status'] !== 'ACTIVE') fail('Email hoặc mật khẩu không đúng, hoặc tài khoản bị khóa.',401);
     if($u['email_verified_at']===null) fail('Tài khoản chưa xác thực email. Hãy mở liên kết trong email xác thực hoặc gửi lại email xác thực.',403,'EMAIL_UNVERIFIED');
     throttle_clear('auth-email-ip',$emailIp);
     merge_guest($u);

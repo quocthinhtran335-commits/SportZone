@@ -93,7 +93,7 @@ async function syncImages(ids) {
 }
 
 function scheduleReconnect() {
-  if (stopped || reconnectTimer !== null) return;
+  if (stopped || document.hidden || reconnectTimer !== null) return;
   const delay = Math.min(30000, 1000 * (2 ** reconnectAttempt));
   reconnectAttempt = Math.min(reconnectAttempt + 1, 5);
   reconnectTimer = setTimeout(() => {
@@ -103,15 +103,17 @@ function scheduleReconnect() {
 }
 
 function connect() {
-  if (stopped || socket || reconnectTimer !== null || !domProductIds().length || typeof WebSocket === 'undefined') return;
+  if (stopped || document.hidden || socket || reconnectTimer !== null || !domProductIds().length || typeof WebSocket === 'undefined') return;
   let ws;
   try { ws = new WebSocket(websocketUrl()); } catch { scheduleReconnect(); return; }
   socket = ws;
   ws.addEventListener('open', () => {
+    if (stopped || socket !== ws) return;
     reconnectAttempt = 0;
     syncImages(domProductIds());
   });
   ws.addEventListener('message', event => {
+    if (stopped || socket !== ws) return;
     try {
       const message = JSON.parse(event.data);
       if (message?.type !== 'product.image.changed') return;
@@ -121,7 +123,8 @@ function connect() {
   });
   ws.addEventListener('error', () => { try { ws.close(); } catch { /* already closed */ } });
   ws.addEventListener('close', () => {
-    if (socket === ws) socket = null;
+    if (socket !== ws) return;
+    socket = null;
     scheduleReconnect();
   });
 }
@@ -131,10 +134,20 @@ export function initRealtime() {
   connect();
 }
 
-addEventListener('beforeunload', () => {
-  stopped = true;
+function clearReconnectTimer() {
   if (reconnectTimer !== null) clearTimeout(reconnectTimer);
   reconnectTimer = null;
-  if (socket) socket.close();
+}
+
+document.addEventListener?.('visibilitychange', () => {
+  if (document.hidden) clearReconnectTimer();
+  else connect();
+});
+
+addEventListener('beforeunload', () => {
+  stopped = true;
+  clearReconnectTimer();
+  const ws = socket;
   socket = null;
+  if (ws) ws.close();
 });

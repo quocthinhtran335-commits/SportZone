@@ -9,7 +9,7 @@ if (PHP_SAPI !== 'cli') {
 require_once __DIR__ . '/../api/core/bootstrap.php';
 
 function cleanup_rate_limits(bool $apply = false): int {
-    $where = 'window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR)';
+    $where = 'window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ' . RATE_LIMIT_RETENTION_MINUTES . ' MINUTE)';
     if (!$apply) {
         return (int)one("SELECT COUNT(*) AS n FROM Api_Rate_Limits WHERE $where")['n'];
     }
@@ -187,6 +187,7 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
     $dryRun = false;
     $all = false;
     $allImages = false;
+    $confirmAllImages = false;
     $imageAgeHours = 24;
     $targets = [
         'rate_limits' => false,
@@ -215,6 +216,8 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
             $targets['mail_logs'] = true;
         } elseif ($arg === '--all-images') {
             $allImages = true;
+        } elseif ($arg === '--confirm-all-images') {
+            $confirmAllImages = true;
         } elseif (strpos($arg, '--image-age-hours=') === 0) {
             $val = substr($arg, strlen('--image-age-hours='));
             if (filter_var($val, FILTER_VALIDATE_INT) === false || (int)$val < 0) {
@@ -223,12 +226,21 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
             }
             $imageAgeHours = (int)$val;
         } elseif ($arg === '--help' || $arg === '-h') {
-            echo "Usage: php tools/cleanup.php [--dry-run|--apply] [--all] [--rate-limits] [--tokens] [--chats] [--images] [--mail-logs] [--image-age-hours=24] [--all-images]\n";
+            echo "Usage: php tools/cleanup.php [--dry-run|--apply] [--all] [--rate-limits] [--tokens] [--chats] [--images] [--mail-logs] [--image-age-hours=24] [--all-images --confirm-all-images]\n";
             exit(0);
         } else {
             fwrite(STDERR, "Unknown option: $arg\n");
             exit(1);
         }
+    }
+
+    if ($allImages && (!$confirmAllImages || (!$all && !$targets['images']))) {
+        fwrite(STDERR, "--all-images requires --confirm-all-images and an explicit --images or --all target. It still defaults to dry-run.\n");
+        exit(1);
+    }
+    if (!$allImages && $confirmAllImages) {
+        fwrite(STDERR, "--confirm-all-images requires --all-images.\n");
+        exit(1);
     }
 
     if ($dryRun) {

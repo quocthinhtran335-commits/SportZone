@@ -5,6 +5,16 @@ const http = require('http');
 const crypto = require('crypto');
 const WebSocket = require('ws');
 const { WebSocketServer } = WebSocket;
+const DEFAULT_MAX_CLIENTS = 256;
+const DEFAULT_HEARTBEAT_MS = 30000;
+
+function boundedInteger(value, fallback, min, max, name) {
+  const number = value == null ? fallback : Number(value);
+  if (!Number.isSafeInteger(number) || number < min || number > max) {
+    throw new Error(`Invalid realtime ${name}`);
+  }
+  return number;
+}
 
 function isLoopbackHost(host) {
   if (typeof host !== 'string') return false;
@@ -52,6 +62,10 @@ function readConfig() {
     host: process.env.SPORTZONE_REALTIME_HOST || fileConfig.host || '127.0.0.1',
     port: Number(process.env.SPORTZONE_REALTIME_PORT || fileConfig.port || 8081),
     token: process.env.SPORTZONE_REALTIME_TOKEN || fileConfig.token || '',
+    maxClients: boundedInteger(process.env.SPORTZONE_REALTIME_MAX_CLIENTS ?? fileConfig.maxClients,
+      DEFAULT_MAX_CLIENTS, 1, 10000, 'maxClients'),
+    heartbeatMs: boundedInteger(process.env.SPORTZONE_REALTIME_HEARTBEAT_MS ?? fileConfig.heartbeatMs,
+      DEFAULT_HEARTBEAT_MS, 100, 300000, 'heartbeatMs'),
     allowedOrigins: Array.isArray(origins) ? origins : ['http://localhost', 'http://127.0.0.1'],
   };
   if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) {
@@ -62,16 +76,22 @@ function readConfig() {
 
 function readRequestBody(request, limit = 8192) {
   return new Promise((resolve, reject) => {
-    let body = '';
-    request.setEncoding('utf8');
+    const chunks = [];
+    let bytes = 0;
+    let tooLarge = false;
     request.on('data', chunk => {
-      body += chunk;
-      if (body.length > limit) {
+      if (tooLarge) return;
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > limit) {
+        tooLarge = true;
+        chunks.length = 0;
+        // Leave the socket alive long enough for the caller to return HTTP 413.
         reject(Object.assign(new Error('request too large'), { statusCode: 413 }));
-        request.destroy();
+        return;
       }
+      chunks.push(chunk);
     });
-    request.on('end', () => resolve(body));
+    request.on('end', () => { if (!tooLarge) resolve(Buffer.concat(chunks, bytes).toString('utf8')); });
     request.on('error', reject);
   });
 }
@@ -98,7 +118,10 @@ function createRealtimeServer(config) {
     allowedOrigins.add(normalized);
   }
 
+  const maxClients = boundedInteger(config?.maxClients, DEFAULT_MAX_CLIENTS, 1, 10000, 'maxClients');
+  const heartbeatMs = boundedInteger(config?.heartbeatMs, DEFAULT_HEARTBEAT_MS, 100, 300000, 'heartbeatMs');
   const clients = new Set();
+  const awaitingPong = new WeakSet();
   const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 4096 });
 
   function sameSecret(value) {
@@ -111,7 +134,7 @@ function createRealtimeServer(config) {
     const payload = JSON.stringify(message);
     for (const client of clients) {
       if (client.readyState === WebSocket.OPEN) {
-        try { client.send(payload); } catch { clients.delete(client); }
+        try { client.send(payload); } catch { client.terminate(); }
       }
     }
   }
@@ -144,8 +167,11 @@ function createRealtimeServer(config) {
       response.writeHead(202, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       response.end(JSON.stringify({ ok: true }));
     } catch (error) {
+      if (response.destroyed) return;
       const status = error.statusCode || 400;
-      response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+      if (status === 413) headers.Connection = 'close';
+      response.writeHead(status, headers);
       response.end(JSON.stringify({ ok: false, error: status === 413 ? 'Request too large' : 'Invalid JSON' }));
     }
   });
@@ -166,6 +192,11 @@ function createRealtimeServer(config) {
       return;
     }
 
+    if (clients.size >= maxClients) {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+
     webSocketServer.handleUpgrade(request, socket, head, client => {
       webSocketServer.emit('connection', client, request);
     });
@@ -173,11 +204,26 @@ function createRealtimeServer(config) {
 
   webSocketServer.on('connection', client => {
     clients.add(client);
+    client.on('pong', () => awaitingPong.delete(client));
     client.on('close', () => clients.delete(client));
-    client.on('error', () => clients.delete(client));
+    client.on('error', () => client.terminate());
   });
 
+  const heartbeat = setInterval(() => {
+    for (const client of clients) {
+      if (awaitingPong.has(client)) {
+        client.terminate();
+      } else if (client.readyState === WebSocket.OPEN) {
+        awaitingPong.add(client);
+        client.ping();
+      }
+    }
+  }, heartbeatMs);
+  heartbeat.unref();
+  webSocketServer.on('close', () => clearInterval(heartbeat));
+
   function shutdown(callback) {
+    clearInterval(heartbeat);
     for (const client of clients) client.close(1001, 'server shutdown');
     webSocketServer.close();
     server.close(callback);

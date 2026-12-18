@@ -49,6 +49,7 @@ function checkout_order(array $d,array $u): string {
             fail('Tổng thanh toán vượt giới hạn ' . number_format(PAYMENT_MAX_VND, 0, ',', '.') . 'đ. Vui lòng giảm số lượng hoặc tách đơn.');
         }
         if ($method === 'vietqr' && $t['total'] < 1) fail('Thanh toán QR cần tối thiểu 1đ. Vui lòng chọn COD.');
+        if ($method === 'bank' && $t['total'] < 1) fail('Chuyển khoản cần tối thiểu 1đ. Vui lòng chọn COD.');
         $orderCode='SZ-'.gmdate('ymd').'-'.strtoupper(bin2hex(random_bytes(5)));
         query('INSERT INTO Orders (order_code,checkout_key,user_id,coupon_id,coupon_code_snapshot,total_amount,discount_amount,shipping_fee,recipient_name,recipient_phone,shipping_address,customer_note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',[$orderCode,$key,$u['user_id'],$t['couponId'],$code?:null,$t['sub'],$t['discount'],$t['shipping'],$name,$phone,$address,$note]);
         $oid=(int)db()->lastInsertId();

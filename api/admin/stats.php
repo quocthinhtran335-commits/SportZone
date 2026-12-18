@@ -82,13 +82,14 @@ function a_stats(): array {
 
 // Số việc cần xử lý (dùng cho trang tổng quan và huy hiệu trên menu).
 function attention_counts(bool $includeAdmin = true): array {
+    // Cùng phạm vi với tổng hợp kho: biến thể đang bán của sản phẩm chưa ngừng kinh doanh.
     $att = one("SELECT
         (SELECT COUNT(*) FROM Orders WHERE order_status='PENDING') AS pending_orders,
         (SELECT COUNT(*) FROM Orders WHERE order_status='PROCESSING') AS to_ship,
         (SELECT COUNT(*) FROM Orders WHERE order_status='SHIPPING') AS shipping,
         (SELECT COUNT(*) FROM Orders o JOIN Shipments s ON s.order_id=o.order_id WHERE o.order_status='SHIPPING' AND s.shipping_status='FAILED') AS ship_failed,
-        (SELECT COUNT(*) FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.is_active=1 AND p.status='ACTIVE' AND v.stock_quantity=0) AS out_stock,
-        (SELECT COUNT(*) FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.is_active=1 AND p.status='ACTIVE' AND v.stock_quantity>0 AND v.stock_quantity<=5) AS low_stock");
+        (SELECT COUNT(*) FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.is_active=1 AND p.status<>'DISCONTINUED' AND v.stock_quantity=0) AS out_stock,
+        (SELECT COUNT(*) FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.is_active=1 AND p.status<>'DISCONTINUED' AND v.stock_quantity>0 AND v.stock_quantity<=5) AS low_stock");
     $operational = [
         'pendingOrders' => (int)$att['pending_orders'], 'toShip' => (int)$att['to_ship'], 'shipping' => (int)$att['shipping'], 'shipFailed' => (int)$att['ship_failed'],
         'outStock' => (int)$att['out_stock'], 'lowStock' => (int)$att['low_stock'],
@@ -99,9 +100,18 @@ function attention_counts(bool $includeAdmin = true): array {
         (SELECT COUNT(*) FROM Contact_Messages WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 7 DAY)) AS new_contacts,
         (SELECT COUNT(*) FROM Returns WHERE status IN ('REQUESTED','RECEIVED')) AS return_pending");
     $rc = recon_counts();
+    [$needsRefund] = recon_conditions()['need_refund'];
+    // Mỗi khoản thanh toán chỉ tạo một huy hiệu, kể cả vừa chờ xác nhận hoàn một phần
+    // vừa còn số tiền có thể hoàn, hoặc có nhiều yêu cầu hoàn đang chờ.
+    $refundAttention = one("SELECT COUNT(*) AS n FROM (
+        SELECT r.payment_id FROM Refunds r WHERE r.status='PENDING'
+        UNION
+        SELECT p.payment_id FROM Orders o JOIN Payments p ON p.payment_id=" . eff_payment_sql('o') . "
+        WHERE $needsRefund
+    ) pending_refunds");
     return $operational + [
         'newContacts' => (int)$adminCounts['new_contacts'], 'returnPending' => (int)$adminCounts['return_pending'],
-        'codUncollected' => $rc['cod_uncollected'], 'bankWaiting' => $rc['bank_waiting'], 'refundPending' => $rc['refund_pending'] + $rc['need_refund'],
+        'codUncollected' => $rc['cod_uncollected'], 'bankWaiting' => $rc['bank_waiting'], 'refundPending' => (int)$refundAttention['n'],
         'mismatch' => $rc['amount_mismatch'] + $rc['no_payment'] + $rc['cancelled_pending'] + $rc['payos_reconcile'],
     ];
 }

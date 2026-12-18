@@ -2,6 +2,10 @@
 declare(strict_types=1);
 // Giới hạn tiền mỗi giao dịch của cửa hàng: đặt đơn, xác nhận thu và hoàn tiền.
 const PAYMENT_MAX_VND = 2_000_000_000;
+// Cửa sổ lớn nhất đang dùng là 60 phút; cả request và CLI phải giữ bucket
+// lâu hơn mức này. Khi thêm cửa sổ dài hơn, tăng cả hai giới hạn cùng lúc.
+const RATE_LIMIT_MAX_WINDOW_MINUTES = 60;
+const RATE_LIMIT_RETENTION_MINUTES = 120;
 
 $config = require __DIR__ . '/config.php';
 if (PHP_SAPI !== 'cli') {
@@ -169,9 +173,14 @@ function user_revoke_auth_state(int $userId, ?int $excludeResetTokenId = null): 
 function admin(): array { $u=account(); if($u['role']!=='ADMIN') fail('Chỉ quản trị viên được thực hiện thao tác này.',403); return $u; }
 function lock_user(int $id): void { query('SELECT user_id FROM Users WHERE user_id=? FOR UPDATE',[$id]); }
 function throttle(string $purpose,string $identity,int $limit,int $windowMinutes=15): void {
-    $mins = max(1, $windowMinutes);
+    if ($windowMinutes < 1 || $windowMinutes > RATE_LIMIT_MAX_WINDOW_MINUTES
+        || RATE_LIMIT_MAX_WINDOW_MINUTES >= RATE_LIMIT_RETENTION_MINUTES) {
+        throw new LogicException('Invalid rate-limit window or bucket retention.');
+    }
+    $mins = $windowMinutes;
     if (random_int(1, 100) === 1) {
-        query('DELETE FROM Api_Rate_Limits WHERE window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 HOUR) LIMIT 500');
+        $retain = RATE_LIMIT_RETENTION_MINUTES;
+        query("DELETE FROM Api_Rate_Limits WHERE window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL $retain MINUTE) LIMIT 500");
     }
     $key=hash('sha256',$purpose.'|'.$identity);
     query("INSERT INTO Api_Rate_Limits (bucket_key,attempts,window_start) VALUES (?,1,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE attempts=IF(window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL {$mins} MINUTE),1,attempts+1), window_start=IF(window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL {$mins} MINUTE),UTC_TIMESTAMP(),window_start)",[$key]);

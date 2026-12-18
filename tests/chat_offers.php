@@ -52,6 +52,22 @@ try {
     check(str_contains($hit, 'Size 43 / Đỏ: 950.000đ, tồn 5 [khớp]'), 'R6: khớp size thật có kèm màu');
     check(!str_contains(prompt_for('Giày cỡ 43 dưới 950k'), '[khớp]')
         && str_contains(prompt_for('Giày size 43 tối đa 950k'), '[khớp]'), 'R6: phân biệt dưới và tối đa');
+    $lower = chat_parse_price_range('Giày không dưới 1.500k');
+    check($lower === ['min' => 1_500_000, 'max' => null, 'hasPrice' => true, 'label' => 'tối thiểu 1.500.000đ'],
+        'P4: 1.500k là 1.500.000đ và không dưới là min bao gồm biên');
+    $between = chat_parse_price_range('Giày 1.500–2.000k');
+    check($between['min'] === 1_500_000 && $between['max'] === 2_000_000,
+        'P4: cả hai đầu khoảng giá dùng đơn vị nghìn và phân cách hàng nghìn');
+    $decimal = chat_parse_price_range('Dưới 1,5 triệu');
+    check($decimal['max'] === 1_499_999 && $decimal['min'] === null,
+        'P4: giá thập phân theo triệu và biên dưới nghiêm ngặt vẫn giữ nguyên');
+    check(str_contains(prompt_for('Giày size 43 khong duoi 950k'), '[khớp]')
+        && !str_contains(prompt_for('Giày size 43 trên 950k'), '[khớp]'),
+        'P4: lọc giá phân biệt không dưới và trên khi biến thể đúng bằng ngưỡng');
+    $upper = chat_parse_price_range('Giày không trên 950k');
+    check($upper['max'] === 950_000 && $upper['min'] === null,
+        'P4: không trên là max bao gồm ngưỡng');
+
     query("UPDATE Product_Variants SET stock_quantity=2 WHERE sku='TEST-42'");
     check(!str_contains(prompt_for('Giày size 43 dưới 500k'), '[khớp]'), 'R6: giá tốt của size khác không thỏa yêu cầu');
     check(!str_contains(prompt_for('Giày 500–700k'), '[khớp]'), 'R6: không khớp khoảng trống dù cả hai size còn hàng');

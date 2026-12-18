@@ -58,10 +58,13 @@ function cart_fingerprint(array $items,string $couponCode,array $totals): string
 }
 
 function merge_guest(array $u): void {
-    $notices = transaction(function()use($u){
+    $guestCart = $_SESSION['guest_cart'] ?? [];
+    // Khóa biến thể theo thứ tự thống nhất, tránh hai giỏ khóa chéo.
+    ksort($guestCart, SORT_NUMERIC);
+    $notices = transaction(function()use($u,$guestCart){
         lock_user((int)$u['user_id']);
         $notices = [];
-        foreach(($_SESSION['guest_cart']??[]) as $id=>$qty) {
+        foreach($guestCart as $id=>$qty) {
             $v=one("SELECT v.*,p.name,p.status,c.is_active AS category_active
                 FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id
                 LEFT JOIN Categories c ON c.category_id=p.category_id WHERE v.variant_id=? FOR UPDATE", [$id]);

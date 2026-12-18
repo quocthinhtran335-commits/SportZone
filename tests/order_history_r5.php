@@ -102,6 +102,17 @@ try {
         && $a['items'][0]['image'] === 'images/r5.png', 'Giữ dữ liệu cho canReview, size, tên cũ, ảnh và thứ tự dòng hàng');
     account_review_save(['product'=>'r5-shoe','rating'=>5,'text'=>'Đánh giá thử nghiệm']);
     check(state()['reviews'][0]['product'] === 'r5-shoe', 'Vẫn đánh giá được sản phẩm đã giao');
+    query("INSERT INTO Reviews (order_item_id,rating,comment,status)
+        SELECT order_item_id,4,'Nhận xét thử của khách khác','APPROVED' FROM Order_Items WHERE order_id=8001");
+    $reviews = array_column(state()['reviews'], null, 'product');
+    check($reviews['r5-shoe']['isMine'] === true && $reviews['r5-shirt']['isMine'] === false,
+        'Chỉ đánh dấu nhận xét của tài khoản đang xem');
+    check(!array_key_exists('user', $reviews['r5-shoe']) && !array_key_exists('user', $reviews['r5-shirt'])
+        && !array_key_exists('user_id', $reviews['r5-shirt']), 'Không trả mã tài khoản trong nhận xét công khai');
+    $signedIn = $_SESSION;
+    $_SESSION = ['csrf'=>'guest-test'];
+    check(array_column(state()['reviews'], 'isMine') === [false,false], 'Khách chưa đăng nhập không có đánh giá của mình');
+    $_SESSION = $signedIn;
     $status = 0;
     try { account_review_save(['product'=>'r5-shirt','rating'=>5,'text'=>'Đánh giá thử nghiệm']); }
     catch (ApiError $error) { $status = $error->getCode(); }

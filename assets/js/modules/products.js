@@ -266,10 +266,23 @@ export function canReview(id) {
   return user() && read('orders', []).some(o => !o.cancelled && o.statusCode === 'DELIVERED' && o.items.some(x => x.id === id));
 }
 
-export function detail() {
+const productVariants = p => Array.isArray(p?.variants) ? p.variants : [];
+const variantPrice = v => v
+  ? money(v.price) + (v.originalPrice > v.price ? ` <span class="old">${money(v.originalPrice)}</span>` : '')
+  : '—';
+const variantStockText = (v, stock, variants) => v ? 'Còn ' + stock + ' sản phẩm'
+  : variants.length ? 'Chọn size / quy cách còn khả dụng.' : 'Sản phẩm chưa có size / quy cách khả dụng.';
+
+export function detail(selection) {
   const p = product(state.params.get('id'));
   if (!p) return title('Không tìm thấy sản phẩm') + '<a class="btn" href="products.html">Quay lại danh mục</a>';
   const rs = read('reviews', []).filter(r => r.product === p.id);
+  const variants = productVariants(p);
+  const sameProduct = selection?.product === p.id;
+  const selected = sameProduct
+    ? variants.find(v => String(v.variantId) === selection.variantId)
+    : variants[0];
+  const qty = sameProduct ? selection.qty ?? '1' : '1';
   return `
     <div class="crumb"><a href="products.html">Sản phẩm</a> / <a href="${catUrl(p.cat)}">${esc(catName(p.cat))}</a> / ${esc(p.brand)}</div>
     <div class="detail">
@@ -280,15 +293,15 @@ export function detail() {
       <div>
         <div class="eyebrow">${esc(p.brand)} · ${esc(catName(p.cat))}</div>
         <h1>${esc(p.name)}</h1>
-        <div class="price" id="variant-price">${money(p.variants[0].price)}${p.variants[0].originalPrice > p.variants[0].price ? ` <span class="old">${money(p.variants[0].originalPrice)}</span>` : ''}</div>
+        <div class="price" id="variant-price">${variantPrice(selected)}</div>
         <p>${esc(p.description)}</p>
-        <div class="stock" id="variant-stock">Còn ${p.variants[0].stock} sản phẩm</div>
-        <form id="add-form">
+        <div class="stock" id="variant-stock" aria-live="polite">${variantStockText(selected, selected?.stock ?? 0, variants)}</div>
+        <form id="add-form" data-product="${esc(p.id)}">
           <p style="color:var(--ink);margin-bottom:5px">Chọn size / quy cách</p>
-          <div class="sizes">${p.sizes.map((s, i) => `<label><input type="radio" name="size" value="${esc(s)}" required ${i === 0 ? 'checked' : ''}>${esc(s)}</label>`).join('')}</div>
+          <div class="sizes">${variants.map(v => `<label><input type="radio" name="size" value="${esc(v.size)}" data-variant-id="${esc(v.variantId)}" required ${v === selected ? 'checked' : ''}>${esc(v.size)}</label>`).join('')}</div>
           <label class="field">
             Số lượng
-            <input name="qty" type="number" min="1" max="10" step="1" value="1" required style="width:90px">
+            <input name="qty" type="number" min="1" max="10" step="1" value="${esc(qty)}" required style="width:90px">
           </label>
           <div class="detail-actions">
             ${wishButton(p.id, true)}
@@ -313,7 +326,7 @@ export function detail() {
       ${rs.length
         ? rs.map(r => `
           <article class="review">
-            <strong>${esc(r.name)}</strong> <span class="stars">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</span><small> · Đã mua hàng · ${new Date(r.date).toLocaleDateString('vi-VN')}</small>
+            <strong>${esc(r.name)}</strong> <span class="stars">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</span><small>${r.isMine === true ? ' · Đánh giá của bạn' : ''} · Đã mua hàng · ${new Date(r.date).toLocaleDateString('vi-VN')}</small>
             <p>${esc(r.text)}</p>
           </article>
         `).join('')
@@ -343,20 +356,28 @@ export function detail() {
 }
 
 export function updateVariant() {
+  const form = $('#add-form');
+  if (!form) return false;
   const p = product(state.params.get('id'));
-  const size = $('#add-form input[name="size"]:checked')?.value;
-  if (!size) return;
-  const v = p?.variants.find(x => x.size === size);
+  const variants = productVariants(p);
+  const selected = $('#add-form input[name="size"]:checked');
+  const id = selected?.dataset?.variantId;
+  const v = selected?.value ? variants.find(x => x.size === selected.value && (!id || String(x.variantId) === id)) : null;
   const stock = v?.stock ?? 0;
+  const available = stock > 0;
   const price = $('#variant-price');
-  const priceHtml = v ? money(v.price) + (v.originalPrice > v.price ? ` <span class="old">${money(v.originalPrice)}</span>` : '') : '—';
-  if (price.innerHTML !== priceHtml) price.innerHTML = priceHtml;
+  const priceHtml = variantPrice(v);
+  if (price && price.innerHTML !== priceHtml) price.innerHTML = priceHtml;
   const stockLabel = $('#variant-stock');
-  const stockText = v ? 'Còn ' + stock + ' sản phẩm' : 'Size đã chọn không còn khả dụng';
-  if (stockLabel.textContent !== stockText) stockLabel.textContent = stockText;
-  $('#add-form input[name="qty"]').max = Math.max(1, Math.min(10, stock));
-  $('#add-form').querySelectorAll('button[name="intent"]').forEach(b => { b.disabled = stock === 0; });
-  return stock > 0;
+  const stockText = selected && !v ? 'Size đã chọn không còn khả dụng' : variantStockText(v, stock, variants);
+  if (stockLabel && stockLabel.textContent !== stockText) stockLabel.textContent = stockText;
+  const qty = $('#add-form input[name="qty"]');
+  if (qty) {
+    qty.max = Math.max(1, Math.min(10, stock));
+    qty.disabled = !available;
+  }
+  form.querySelectorAll('button[name="intent"]').forEach(b => { b.disabled = !available; });
+  return available;
 }
 
 const wishedProducts = () => read('wishlist', []).map(product).filter(Boolean);

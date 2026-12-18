@@ -112,13 +112,16 @@ try {
     // ── 2. Kiểm thử cleanup_rate_limits() ───────────────────────────────────
     $expiredBucket = hash('sha256', 'ops-expired-bucket');
     $freshBucket = hash('sha256', 'ops-fresh-bucket');
-    query('INSERT INTO Api_Rate_Limits (bucket_key,attempts,window_start) VALUES (?,5,DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 HOUR))', [$expiredBucket]);
+    $recentBucket = hash('sha256', 'ops-recent-bucket');
+    query('INSERT INTO Api_Rate_Limits (bucket_key,attempts,window_start) VALUES (?,5,DATE_SUB(UTC_TIMESTAMP(), INTERVAL 3 HOUR))', [$expiredBucket]);
     query('INSERT INTO Api_Rate_Limits (bucket_key,attempts,window_start) VALUES (?,2,UTC_TIMESTAMP())', [$freshBucket]);
+    query('INSERT INTO Api_Rate_Limits (bucket_key,attempts,window_start) VALUES (?,4,DATE_SUB(UTC_TIMESTAMP(), INTERVAL 90 MINUTE))', [$recentBucket]);
 
     check(cleanup_rate_limits(false) === 1, 'cleanup_rate_limits(false) đếm đúng 1 bucket quá hạn');
     check(cleanup_rate_limits(true) === 1, 'cleanup_rate_limits(true) xóa đúng 1 bucket quá hạn');
     check(one('SELECT bucket_key FROM Api_Rate_Limits WHERE bucket_key=?', [$expiredBucket]) === null, 'bucket quá hạn >2h đã bị xóa');
     check(one('SELECT bucket_key FROM Api_Rate_Limits WHERE bucket_key=?', [$freshBucket]) !== null, 'bucket mới vẫn được giữ lại');
+    check(one('SELECT bucket_key FROM Api_Rate_Limits WHERE bucket_key=?', [$recentBucket]) !== null, 'bucket 90 phút vẫn được giữ theo TTL dùng chung');
 
     // ── 3. Kiểm thử cleanup_chats() ─────────────────────────────────────────
     $oldToken = hash('sha256', 'ops-old-guest');

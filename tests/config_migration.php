@@ -248,15 +248,15 @@ try {
     }
 
     // Backfill dry-run, confirm, and duplicate guard
-    $dry = backfill_legacy_emails(['confirm' => false]);
+    $dry = backfill_legacy_emails(['confirm' => false, 'all' => true]);
     check($dry['dry_run'] === true && $dry['pending'] === 1 && $dry['updated'] === 0, 'backfill dry-run counts 1 unverified user without updating');
     check(one('SELECT email_verified_at FROM Users WHERE user_id=?', [$unverifiedId])['email_verified_at'] === null, 'backfill dry-run leaves email_verified_at NULL');
 
-    $done = backfill_legacy_emails(['confirm' => true]);
+    $done = backfill_legacy_emails(['confirm' => true, 'all' => true]);
     check($done['dry_run'] === false && $done['updated'] === 1, 'backfill --confirm updates legacy unverified account');
     check(one('SELECT email_verified_at FROM Users WHERE user_id=?', [$unverifiedId])['email_verified_at'] !== null, 'backfill --confirm sets email_verified_at');
     check(one("SELECT version FROM schema_migrations WHERE version='backfill_legacy_verified_emails'") !== null, 'backfill recorded in schema_migrations');
-    throws_runtime(fn() => backfill_legacy_emails(['confirm' => true]), 'backfill refuses to run twice without --force');
+    throws_runtime(fn() => backfill_legacy_emails(['confirm' => true, 'all' => true]), 'backfill refuses to run twice without --force');
 
     // Baseline mode test on second isolated DB
     $pdoBase = new PDO(

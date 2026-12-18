@@ -33,19 +33,20 @@ function a_category_save(array $d, array $admin = []): array {
     $active = bool_in($d, 'isActive', true);
     $actor = $admin ?: ['user_id' => null, 'role' => 'ADMIN'];
     $newId = tx(function () use ($id, $name, $slug, $parent, $active, $actor) {
-        if ($id) { if (!one('SELECT category_id FROM Categories WHERE category_id=? FOR UPDATE', [$id])) fail('Không tìm thấy danh mục.', 404); }
-        if ($parent) {
-            if ($id && $parent === $id) fail('Danh mục không thể là cha của chính nó.');
-            $p = one('SELECT category_id,parent_id FROM Categories WHERE category_id=?', [$parent]);
-            if (!$p) fail('Danh mục cha không tồn tại.');
-            if ($id) { // chống chu trình tổ tiên
-                $cursor = $p['parent_id']; $guard = 0;
-                while ($cursor && $guard++ < 50) {
-                    if ((int)$cursor === $id) fail('Không thể chọn danh mục con hoặc cháu làm danh mục cha.');
-                    $row = one('SELECT parent_id FROM Categories WHERE category_id=?', [$cursor]);
-                    $cursor = $row['parent_id'] ?? null;
-                }
+        // Khóa cây danh mục theo thứ tự khóa chính trước khi kiểm tra cấu trúc.
+        // Hai lần đổi cha đồng thời không được cùng kiểm tra trên trạng thái cũ.
+        $parents = array_column(query('SELECT category_id,parent_id FROM Categories FORCE INDEX (PRIMARY)
+            ORDER BY category_id FOR UPDATE')->fetchAll(), 'parent_id', 'category_id');
+        if ($id && !array_key_exists($id, $parents)) fail('Không tìm thấy danh mục.', 404);
+        if ($parent !== null && !array_key_exists($parent, $parents)) fail('Danh mục cha không tồn tại.');
+        if ($id && $parent === $id) fail('Danh mục không thể là cha của chính nó.');
+        $seen = [];
+        for ($cursor = $parent; $cursor !== null; $cursor = $parents[$cursor]) {
+            if ($id && (int)$cursor === $id) fail('Không thể chọn danh mục con hoặc cháu làm danh mục cha.');
+            if (isset($seen[$cursor]) || !array_key_exists($cursor, $parents)) {
+                fail('Cấu trúc danh mục cha không hợp lệ. Vui lòng kiểm tra lại.', 409);
             }
+            $seen[$cursor] = true;
         }
         if (one('SELECT category_id FROM Categories WHERE slug=? AND category_id<>?', [$slug, $id ?? 0])) fail('Slug "' . $slug . '" đã được danh mục khác sử dụng.', 409);
         if ($id) {
