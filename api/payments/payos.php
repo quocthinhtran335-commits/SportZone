@@ -31,7 +31,7 @@ function payos_verify(array $data, $signature): bool {
     catch (InvalidArgumentException $e) { return false; }
 }
 
-function payos_http(string $method, string $path, ?array $data = null): array {
+function payos_http(string $method, string $path, ?array $data = null, int $timeoutSeconds = 15): array {
     global $config;
     if (PHP_SAPI === 'cli' && is_callable($GLOBALS['payos_http_transport'] ?? null)) {
         return ($GLOBALS['payos_http_transport'])($method, $path, $data);
@@ -40,7 +40,7 @@ function payos_http(string $method, string $path, ?array $data = null): array {
     $ch = curl_init('https://api-merchant.payos.vn' . $path);
     curl_setopt_array($ch, [
         CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => true, CURLOPT_CONNECTTIMEOUT => 5,
-        CURLOPT_TIMEOUT => 15, CURLOPT_FOLLOWLOCATION => false, CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+        CURLOPT_TIMEOUT => $timeoutSeconds, CURLOPT_FOLLOWLOCATION => false, CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
         CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'x-client-id: ' . $config['payos']['client_id'], 'x-api-key: ' . $config['payos']['api_key']],
     ]);
     if ($data !== null) curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
@@ -49,6 +49,27 @@ function payos_http(string $method, string $path, ?array $data = null): array {
     $result = json_decode($raw, true, 32, JSON_THROW_ON_ERROR);
     if (!is_array($result)) fail('Phản hồi PayOS không hợp lệ.', 409);
     return $result;
+}
+
+// The remote response never changes local order/payment state; webhook verification still applies.
+function payos_cancel_link_best_effort(array $qr): void {
+    if (($qr['provider'] ?? null) !== 'PAYOS' || db()->inTransaction()) return;
+    $id = $qr['payment_link_id'] ?? null;
+    if (!is_string($id) || !preg_match('/^[a-zA-Z0-9-]{16,100}$/D', $id)) {
+        $id = (string)($qr['provider_order_code'] ?? '');
+        if (!preg_match('/^[0-9]{1,16}$/D', $id) || (int)$id < 1) return;
+    }
+    try {
+        $response = payos_http('POST', '/v2/payment-requests/' . rawurlencode($id) . '/cancel', [
+            'cancellationReason' => 'Order cancelled in SportZone',
+        ], 5);
+        if (($response['code'] ?? null) !== '00') {
+            error_log('SportZone PayOS: payment link cancellation was not confirmed (payment #' . (int)$qr['payment_id'] . ').');
+        }
+    } catch (Throwable $e) {
+        // Avoid provider body/error detail and never send the customer's own cancellation text.
+        error_log('SportZone PayOS: payment link cancellation could not be completed (payment #' . (int)$qr['payment_id'] . ').');
+    }
 }
 
 function payos_mark_paid_in_tx(array $o, array $p, string $ref, string $date, string $notePrefix = 'PayOS xác nhận đã nhận tiền VietQR.'): string {

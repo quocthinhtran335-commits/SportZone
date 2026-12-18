@@ -92,7 +92,7 @@ export function notify(s) {
   window.toastTimer = setTimeout(() => t.classList.add('hidden'), 3500);
 }
 
-export async function request(action, data) {
+export async function request(action, data, { signal } = {}) {
   const requestSeq = beginStateRequest();
   const tracksState = stateActions.has(action);
   if (tracksState) registerStateRequest(requestSeq);
@@ -101,12 +101,13 @@ export async function request(action, data) {
     const response = await fetch(
       '../api/index.php?action=' + encodeURIComponent(action),
       data === undefined
-        ? { credentials: 'same-origin', cache: 'no-store' }
-        : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': state.csrf }, body: JSON.stringify(data) },
+        ? { credentials: 'same-origin', cache: 'no-store', signal }
+        : { method: 'POST', credentials: 'same-origin', signal, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': state.csrf }, body: JSON.stringify(data) },
     );
     let result;
     try { result = await response.json(); }
-    catch { throw Error('PHP chưa hoạt động. Hãy mở web qua http://localhost/SportZone/ bằng Apache của XAMPP.'); }
+    catch { if (signal?.aborted) throw signal.reason; throw Error('PHP chưa hoạt động. Hãy mở web qua http://localhost/SportZone/ bằng Apache của XAMPP.'); }
+    if (signal?.aborted) throw signal.reason;
     if (!response.ok || !result.ok) {
       const err = Error(result.error || 'Không kết nối được máy chủ.');
       err.code = result.code || '';

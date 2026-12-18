@@ -34,6 +34,10 @@ function qr_amount($value): ?int {
 
 function qr_payment(array $data, array $user, bool $prepare = false): array {
     $code = strval_input($data, 'id', 40);
+    if ($prepare) {
+        throttle('qr-prepare-ip', client_ip(), 90, 10);
+        throttle('qr-prepare-user', (string)$user['user_id'], 30, 10);
+    }
     $o = one('SELECT * FROM Orders WHERE order_code=? AND user_id=?', [$code, $user['user_id']]);
     if (!$o) fail('Không tìm thấy đơn hàng.', 404);
     $p = one("SELECT * FROM Payments WHERE order_id=? ORDER BY (payment_status='SUCCESS') DESC,payment_id DESC LIMIT 1", [$o['order_id']]);
@@ -46,8 +50,16 @@ function qr_payment(array $data, array $user, bool $prepare = false): array {
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_write_close();
         }
+        $initial = [
+            'paymentId' => (int)$p['payment_id'], 'amount' => qr_amount($p['amount']),
+            'orderAmount' => qr_amount($o['final_amount']), 'providerCode' => (string)$q['provider_order_code'],
+            'bankId' => $q['bank_id'], 'accountNo' => $q['account_no'],
+        ];
+        if ($initial['amount'] === null || $initial['amount'] !== $initial['orderAmount']) {
+            fail('Số tiền thanh toán không khớp đơn hàng.', 409, 'QR_PAYMENT_CHANGED');
+        }
         $remote = payos_prepare_remote($o, $p, $q);
-        $result = transaction(function () use ($code, $user, $remote) {
+        $result = transaction(function () use ($code, $user, $remote, $initial) {
             $o = one('SELECT * FROM Orders WHERE order_code=? AND user_id=? FOR UPDATE', [$code, $user['user_id']]);
             if (!$o) fail('Không tìm thấy đơn hàng.', 404);
             $p = one("SELECT * FROM Payments WHERE order_id=? ORDER BY (payment_status='SUCCESS') DESC,payment_id DESC LIMIT 1 FOR UPDATE", [$o['order_id']]);
@@ -55,7 +67,14 @@ function qr_payment(array $data, array $user, bool $prepare = false): array {
             if (!$q) fail('Đơn hàng không dùng thanh toán VietQR.', 409);
             $expired = $q['expires_at'] !== null && strtotime($q['expires_at'] . ' UTC') <= time();
             $canPay = $p['payment_status'] === 'PENDING' && !in_array($o['order_status'], ['CANCELLED', 'RETURNED'], true) && !$expired;
-            if ($canPay && $q['provider'] === 'PAYOS' && !$q['payment_link_id']) {
+            $samePayment = (int)$p['payment_id'] === $initial['paymentId']
+                && qr_amount($p['amount']) === $initial['amount'] && qr_amount($o['final_amount']) === $initial['orderAmount']
+                && $q['provider'] === 'PAYOS' && (string)$q['provider_order_code'] === $initial['providerCode']
+                && $q['bank_id'] === $initial['bankId'] && $q['account_no'] === $initial['accountNo'];
+            if (!$samePayment) fail('Thông tin thanh toán đã thay đổi. Vui lòng tải lại đơn hàng.', 409, 'QR_PAYMENT_CHANGED');
+            $cancelLink = null;
+            // Another request may already have saved a verified link; do not apply stale 231 recovery.
+            if ($canPay && !$q['payment_link_id']) {
                 if ($remote['outcome'] === 'created') {
                     payos_apply_created_in_tx($p, $remote['data']);
                 } else {
@@ -66,12 +85,17 @@ function qr_payment(array $data, array $user, bool $prepare = false): array {
                 }
                 $p = one('SELECT * FROM Payments WHERE payment_id=? FOR UPDATE', [$p['payment_id']]);
                 $q = one('SELECT * FROM QR_Payments WHERE payment_id=? FOR UPDATE', [$p['payment_id']]);
+            } elseif ($o['order_status'] === 'CANCELLED' && $p['payment_status'] === 'CANCELLED'
+                && $remote['outcome'] === 'created') {
+                // A signed create response arrived after local cancellation; the first cancel may have raced it.
+                $cancelLink = array_replace($q, ['payment_link_id' => $remote['data']['paymentLinkId']]);
             }
-            return ['o' => $o, 'p' => $p, 'q' => $q];
+            return ['o' => $o, 'p' => $p, 'q' => $q, 'cancelLink' => $cancelLink];
         });
         if (isset($result['__reconcileError'])) {
             fail($result['__reconcileError'], 409, 'PAYOS_NEEDS_RECONCILIATION');
         }
+        if ($result['cancelLink'] !== null) payos_cancel_link_best_effort($result['cancelLink']);
         $o = $result['o'];
         $p = $result['p'];
         $q = $result['q'];

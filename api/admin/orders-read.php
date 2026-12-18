@@ -1,5 +1,5 @@
 <?php
-// Đọc / truy vấn đơn hàng, vận chuyển, đối soát, hoàn hàng và xuất CSV (chỉ đọc, không thay đổi dữ liệu).
+// Đọc / truy vấn đơn hàng, vận chuyển, đối soát, hoàn hàng và xuất CSV (có ghi nhật ký xuất).
 // Quy ước trạng thái: CANCELLED và RETURNED là các trạng thái đã đóng (không còn xử lý).
 
 const PAY_LABEL = ['COD' => 'COD', 'BANK_TRANSFER' => 'Chuyển khoản', 'VN_PAY' => 'VNPAY-QR', 'MOMO' => 'MoMo'];
@@ -237,24 +237,41 @@ function a_reconcile(): array {
     ];
 }
 
-// ── Xuất CSV (mở được bằng Excel: có BOM UTF-8; chặn công thức độc hại) ───
+// ── Xuất CSV (mở được bằng Excel: có BOM UTF-8; bảo vệ ô văn bản) ─────────
 function csv_cell($v): string {
     $v = (string)$v;
-    return $v !== '' && strpos("=+-@\t\r", $v[0]) !== false ? "'" . $v : $v;
+    return preg_match('~\A(?:[\t\r\n]|[\s\p{Z}\x{FEFF}]*[=+@-])~u', $v) === 1 ? "'" . $v : $v;
 }
-function a_export(): void {
-    $type = get_enum('type', ['orders', 'payments', 'cashflow']) ?: 'orders';
+
+function csv_date_range(): array {
+    foreach (['from', 'to'] as $key) {
+        if (isset($_GET[$key]) && $_GET[$key] !== '' && date_arg($key) === null) {
+            fail('Ngày xuất CSV không hợp lệ.', 422, 'CSV_INVALID_RANGE');
+        }
+    }
     [$from, $to, $s, $e] = report_date_range();
+    $utc = new DateTimeZone('UTC');
+    // Tính cả hai ngày đầu/cuối, nên khoảng cách tối đa là 365 ngày.
+    if ((new DateTimeImmutable($from, $utc))->diff(new DateTimeImmutable($to, $utc))->days >= 366) {
+        fail('Mỗi lần xuất CSV tối đa 366 ngày, tính cả hai đầu.', 422, 'CSV_RANGE_TOO_LARGE');
+    }
+    return [$from, $to, $s, $e];
+}
+
+function a_export(array $admin): void {
+    $type = get_enum('type', ['orders', 'payments', 'cashflow']) ?: 'orders';
+    [$from, $to, $s, $e] = csv_date_range();
     $vn = fn($c, $seconds = '') => "DATE_FORMAT(DATE_ADD($c,INTERVAL " . VN_HOURS . " HOUR),'%d/%m/%Y %H:%i$seconds')";
     if ($type === 'orders') {
         $head = ['Mã đơn', 'Thời gian (giờ VN)', 'Khách hàng', 'Email', 'SĐT nhận', 'Trạng thái đơn', 'Phương thức', 'Trạng thái thanh toán', 'Tiền hàng', 'Giảm giá', 'Phí ship', 'Tổng thanh toán', 'Mã giảm giá', 'Đơn vị vận chuyển', 'Mã vận đơn'];
-        $rows = query('SELECT o.order_code,' . $vn('o.created_at') . ' AS t,u.full_name,u.email,o.recipient_phone,o.order_status,p.payment_method,p.payment_status,o.total_amount,o.discount_amount,o.shipping_fee,o.final_amount,o.coupon_code_snapshot,s.carrier_name,s.tracking_number '
-            . orders_from() . ' WHERE o.created_at>=? AND o.created_at<? ORDER BY o.order_id', [$s, $e]);
+        $sql = 'SELECT o.order_code,' . $vn('o.created_at') . ' AS t,u.full_name,u.email,o.recipient_phone,o.order_status,p.payment_method,p.payment_status,o.total_amount,o.discount_amount,o.shipping_fee,o.final_amount,o.coupon_code_snapshot,s.carrier_name,s.tracking_number '
+            . orders_from() . ' WHERE o.created_at>=? AND o.created_at<? ORDER BY o.order_id';
+        $args = [$s, $e];
         $map = fn($r) => [$r['order_code'], $r['t'], $r['full_name'], $r['email'], $r['recipient_phone'], ORDER_LABEL[$r['order_status']], PAY_LABEL[$r['payment_method']] ?? $r['payment_method'], $r['payment_status'], (int)$r['total_amount'], (int)$r['discount_amount'], (int)$r['shipping_fee'], (int)$r['final_amount'], $r['coupon_code_snapshot'], $r['carrier_name'], $r['tracking_number']];
     } elseif ($type === 'cashflow') {
         $head = ['Mã đơn', 'Mã thanh toán', 'Mã hoàn', 'Thời điểm (giờ VN)', 'Loại', 'Số tiền'];
         // Không nối nhiều lần hoàn vào một dòng thu; mỗi khoản vào đúng ngày hạch toán của nó.
-        $rows = query("SELECT order_code,payment_id,refund_id," . $vn('movement_at', ':%s') . " AS t,kind,amount FROM (
+        $sql = "SELECT order_code,payment_id,refund_id," . $vn('movement_at', ':%s') . " AS t,kind,amount FROM (
             SELECT o.order_code,p.payment_id,NULL AS refund_id,p.paid_at AS movement_at,'Thu' AS kind,p.amount
             FROM Payments p JOIN Orders o ON o.order_id=p.order_id
             WHERE p.payment_status='SUCCESS' AND p.paid_at>=? AND p.paid_at<?
@@ -262,24 +279,42 @@ function a_export(): void {
             SELECT o.order_code,r.payment_id,r.refund_id,r.refunded_at,'Hoàn',-r.amount
             FROM Refunds r JOIN Orders o ON o.order_id=r.order_id
             WHERE r.status='SUCCESS' AND r.refunded_at>=? AND r.refunded_at<?
-        ) movements ORDER BY movement_at,payment_id,refund_id", [$s, $e, $s, $e]);
-        $map = fn($r) => [csv_cell($r['order_code']), (int)$r['payment_id'], $r['refund_id'] === null ? '' : (int)$r['refund_id'], csv_cell($r['t']), csv_cell($r['kind']), (int)$r['amount']];
+        ) movements ORDER BY movement_at,payment_id,refund_id";
+        $args = [$s, $e, $s, $e];
+        $map = fn($r) => [$r['order_code'], (int)$r['payment_id'], $r['refund_id'] === null ? '' : (int)$r['refund_id'], $r['t'], $r['kind'], (int)$r['amount']];
     } else {
         $head = ['Mã đơn', 'Mã thanh toán', 'Phương thức', 'Trạng thái', 'Số tiền', 'Mã giao dịch', 'Thời điểm thu (giờ VN)', 'Đã hoàn (thành công)', 'Giá trị đơn'];
-        $rows = query('SELECT o.order_code,p.payment_id,p.payment_method,p.payment_status,p.amount,p.transaction_id,' . $vn('p.paid_at') . " AS t,(SELECT COALESCE(SUM(r.amount),0) FROM Refunds r WHERE r.payment_id=p.payment_id AND r.status='SUCCESS') AS refunded,o.final_amount FROM Payments p JOIN Orders o ON o.order_id=p.order_id WHERE p.created_at>=? AND p.created_at<? ORDER BY p.payment_id", [$s, $e]);
+        $sql = 'SELECT o.order_code,p.payment_id,p.payment_method,p.payment_status,p.amount,p.transaction_id,' . $vn('p.paid_at') . " AS t,(SELECT COALESCE(SUM(r.amount),0) FROM Refunds r WHERE r.payment_id=p.payment_id AND r.status='SUCCESS') AS refunded,o.final_amount FROM Payments p JOIN Orders o ON o.order_id=p.order_id WHERE p.payment_status='SUCCESS' AND p.paid_at>=? AND p.paid_at<? ORDER BY p.payment_id";
+        $args = [$s, $e];
         $map = fn($r) => [$r['order_code'], $r['payment_id'], PAY_LABEL[$r['payment_method']] ?? $r['payment_method'], $r['payment_status'], (int)$r['amount'], $r['transaction_id'], $r['t'], (int)$r['refunded'], (int)$r['final_amount']];
     }
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="sportzone-' . $type . '-' . $from . '_' . $to . '.csv"');
-    $f = fopen('php://output', 'w');
-    fwrite($f, "\xEF\xBB\xBF");
-    fputcsv($f, $head, ',', '"', '');
-    foreach ($rows as $r) {
-        $cells = $map($r);
-        // Dòng tiền đã bảo vệ các ô văn bản; giữ khoản hoàn âm ở dạng số.
-        fputcsv($f, $type === 'cashflow' ? $cells : array_map('csv_cell', $cells), ',', '"', '');
+
+    // Nhật ký phải ghi thành công trước khi mở luồng tải dữ liệu.
+    audit_log($admin, 'csv_export', 'report', $type, 'Yêu cầu xuất CSV', ['from' => $from, 'to' => $to]);
+    if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+
+    $pdo = db();
+    $buffered = $pdo->getAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY);
+    $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, false);
+    $rows = $f = null;
+    try {
+        $rows = query($sql, $args);
+        $f = fopen('php://output', 'wb');
+        if ($f === false) throw new RuntimeException('Không mở được luồng CSV.');
+        header('Content-Type: text/csv; charset=utf-8');
+        header('Content-Disposition: attachment; filename="sportzone-' . $type . '-' . $from . '_' . $to . '.csv"');
+        fwrite($f, "\xEF\xBB\xBF");
+        fputcsv($f, $head, ',', '"', '');
+        while (($row = $rows->fetch()) !== false) {
+            // Chỉ các cột số đã ép kiểu mới bỏ qua bảo vệ, ví dụ số tiền hoàn âm.
+            $cells = array_map(fn($cell) => is_int($cell) ? $cell : csv_cell($cell), $map($row));
+            fputcsv($f, $cells, ',', '"', '');
+        }
+    } finally {
+        if (is_resource($f)) fclose($f);
+        if ($rows !== null) $rows->closeCursor();
+        $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, $buffered);
     }
-    fclose($f);
     exit;
 }
 

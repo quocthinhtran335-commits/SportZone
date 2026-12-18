@@ -1,5 +1,5 @@
 // Mỗi vùng đọc có bộ đếm riêng: tải danh sách đơn không hủy tải yêu cầu hoàn.
-import { api, html, mount } from './core.js';
+import { api, html, mount, vnToday } from './core.js';
 
 export function loadRegion(target, action, draw, beforeLoad) {
   let sequence = 0, timer;
@@ -40,11 +40,17 @@ export function loadRegion(target, action, draw, beforeLoad) {
 }
 
 export function exportLink(link, type, range) {
-  if (range) {
+  const from = range?.from || vnToday(-29);
+  const to = range?.to || vnToday();
+  const days = (Date.parse(to) - Date.parse(from)) / 864e5 + 1;
+  if (range && days >= 1 && days <= 366) {
     link.href = api.url('export', { type, from: range.from, to: range.to });
     link.removeAttribute('aria-disabled');
+    link.removeAttribute('title');
   } else {
     link.removeAttribute('href');
     link.setAttribute('aria-disabled', 'true');
+    if (range && days > 366) link.setAttribute('title', 'Mỗi lần xuất CSV tối đa 366 ngày.');
+    else link.removeAttribute('title');
   }
 }

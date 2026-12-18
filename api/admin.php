@@ -15,7 +15,7 @@ const ADMIN_GET = [
     'stats' => 'a_stats', 'badges' => 'a_badges', 'meta' => 'a_meta',
     'categories' => 'a_categories', 'brands' => 'a_brands', 'products' => 'a_products', 'product' => 'a_product',
     'coupons' => 'a_coupons', 'coupon_usage' => 'a_coupon_usage',
-    'orders' => 'a_orders', 'order' => 'a_order', 'returns' => 'a_returns', 'shipments' => 'a_shipments', 'reconcile' => 'a_reconcile', 'export' => 'a_export',
+    'orders' => 'a_orders', 'order' => 'a_order', 'returns' => 'a_returns', 'shipments' => 'a_shipments', 'reconcile' => 'a_reconcile',
     'inventory' => 'a_inventory', 'inventory_history' => 'a_inventory_history',
     'users' => 'a_users', 'user' => 'a_user', 'contacts' => 'a_contacts', 'chats' => 'a_chats', 'chat' => 'a_chat',
     'audit_logs' => 'a_audit_logs',
@@ -43,6 +43,7 @@ try {
     $admin = admin(); // 401 nếu chưa đăng nhập, 403 nếu không phải ADMIN
 
     if ($method === 'GET') {
+        if ($action === 'export') a_export($admin);
         if (!isset(ADMIN_GET[$action])) fail('Chức năng không tồn tại.', 404);
         out(call_user_func(ADMIN_GET[$action]));
     }

@@ -4,11 +4,21 @@
 const vnpayBrand = () => '<span class="vnpay-brand" aria-label="VNPAY"><b>VN</b><b>PAY</b><span>QR</span></span>';
 const scanIcon = () => '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 3H3v7M22 3h7v7M3 22v7h7M29 22v7h-7M1 16h30"/><rect x="8" y="8" width="5" height="5" rx="1"/><rect x="19" y="8" width="5" height="5" rx="1"/><path d="M8 20h5v4H8zM19 20h5v4h-5z"/></svg>';
 
-let paymentTimer, paymentClock, paymentPollCount = 0, paymentLoading = false;
+let paymentTimer, paymentClock, paymentPollCount = 0, paymentLoading = false, paymentLifecycle;
+const paymentRemainingMs = p => Date.parse(p.expiresAt) - Date.parse(p.serverTime);
+const paymentPageIsCurrent = (lifecycle, content) => lifecycle === paymentLifecycle && !lifecycle.signal.aborted && $('#payment-content') === content;
+const setPaymentFeedback = text => { const node = $('#payment-feedback'); if (node) node.textContent = text; };
+
+function legacyVnpayReset() {
+  paymentLifecycle?.abort();
+  paymentLifecycle = null;
+  clearTimeout(paymentTimer); clearInterval(paymentClock);
+  paymentPollCount = 0; paymentLoading = false;
+}
 
 function legacyVnpayPage() {
   const code = params.get('order') || '';
-  const sandbox = stateData.vnpay?.sandbox;
+  const sandbox = stateData?.vnpay?.sandbox;
   if (!user()) return title('Thanh toán VNPAY-QR') + empty('Đăng nhập để xem giao dịch', 'Theo dõi thanh toán và đơn hàng trong tài khoản của bạn.', 'login.html?next=' + encodeURIComponent('payment.html?provider=vnpay&order=' + encodeURIComponent(code)), 'Đăng nhập');
   return title(sandbox ? 'Thanh toán VNPAY Sandbox' : 'Thanh toán VNPAY-QR', sandbox ? 'Môi trường kiểm thử · Không thu tiền thật.' : 'Một lần quét. Sẵn sàng cho hành trình mới.') +
     `<div class="payment-layout"><section class="payment-panel" aria-labelledby="payment-heading"><div class="payment-panel-top">${vnpayBrand()}<span class="payment-secure">${icon('shield')} Kết nối bảo mật</span></div><div id="payment-content" aria-live="polite"><p class="payment-loading">Đang tải thông tin thanh toán…</p></div></section>
@@ -28,68 +38,82 @@ function paymentStateView(p) {
   } else if (returned === 'pending') { heading = 'Đang xác nhận thanh toán'; message = 'Đang chờ xác nhận từ VNPAY. Trạng thái sẽ tự cập nhật; bạn không cần thanh toán lại.';
   } else if (returned === 'cancelled' || returned === 'failed') { tone = 'is-warning'; heading = returned === 'cancelled' ? 'Bạn đã hủy thanh toán' : 'Thanh toán chưa hoàn tất'; message = 'Đang chờ cập nhật giao dịch từ VNPAY. Bạn có thể kiểm tra lại trạng thái hoặc xem đơn hàng.';
   } else if (p.expired) { tone = 'is-warning'; heading = 'Phiên thanh toán đã hết hạn'; message = 'Nếu chưa thanh toán, hãy vào Đơn hàng để hủy đơn và đặt lại. Nếu đã trả tiền, vui lòng kiểm tra trạng thái hoặc liên hệ cửa hàng.'; }
-  const payLink = p.url && !returned;
+  const payLink = p.url && !returned && p.status === 'PENDING' && !inactive && !p.expired;
   return `<div class="payment-state ${tone}"><div class="payment-state-icon">${p.status === 'SUCCESS' ? icon('shield') : scanIcon()}</div><h2 id="payment-heading">${heading}</h2><p>${message}</p></div>
     ${p.sandbox ? '<div class="sandbox-note">VNPAY Sandbox · Không thu tiền thật</div>' : ''}
     <div class="payment-receipt"><span>Số tiền thanh toán</span><strong>${money(p.amount)}</strong><div><span>Mã đơn hàng</span><b>${esc(p.id)}</b></div>${p.transactionId ? `<div><span>Mã giao dịch VNPAY</span><b>${esc(p.transactionId)}</b></div>` : ''}</div>
-    ${payLink ? `<div class="payment-expiry">Thời gian còn lại <strong id="payment-countdown"></strong></div><a class="btn lime payment-primary" id="vnpay-open" href="${esc(p.url)}" rel="noreferrer">Mở VNPAY để quét mã ${scanIcon()}</a><p class="payment-caption">Mã QR hiển thị tại cổng thanh toán VNPAY.</p>` : ''}
+    ${payLink ? `${Number.isFinite(paymentRemainingMs(p)) ? '<div class="payment-expiry">Thời gian còn lại <strong id="payment-countdown"></strong></div>' : ''}<a class="btn lime payment-primary" id="vnpay-open" href="${esc(p.url)}" rel="noreferrer">Mở VNPAY để quét mã ${scanIcon()}</a><p class="payment-caption">Mã QR hiển thị tại cổng thanh toán VNPAY.</p>` : ''}
     <div class="payment-actions">${p.status !== 'SUCCESS' && !inactive ? '<button type="button" class="btn light" data-payment-refresh>Kiểm tra trạng thái</button>' : ''}<a class="${p.status === 'SUCCESS' ? 'btn lime' : 'link'}" href="orders.html">Xem đơn hàng <i class="arr" aria-hidden="true"></i></a></div><p class="payment-feedback" id="payment-feedback" role="status"></p>`;
 }
 
 async function loadPayment(manual = false) {
-  if (paymentLoading || !$('#payment-content')) return;
+  const lifecycle = paymentLifecycle, content = $('#payment-content');
+  if (!lifecycle || !content || paymentLoading) return;
   clearTimeout(paymentTimer);
   paymentLoading = true;
   const button = $('[data-payment-refresh]');
   if (button) { button.disabled = true; button.textContent = 'Đang kiểm tra…'; }
   try {
-    const p = await request('vnpay_payment', {id: params.get('order') || ''});
-    $('#payment-content').innerHTML = paymentStateView(p);
+    const p = await request('vnpay_payment', {id: params.get('order') || ''}, {signal: lifecycle.signal});
+    if (!paymentPageIsCurrent(lifecycle, content)) return;
+    content.innerHTML = paymentStateView(p);
     clearInterval(paymentClock);
-    const remaining = Math.max(0, Date.parse(p.expiresAt) - Date.parse(p.serverTime));
-    const deadline = Date.now() + remaining;
+    const remaining = paymentRemainingMs(p);
+    const deadline = Date.now() + Math.max(0, remaining);
     const tick = () => {
+      if (!paymentPageIsCurrent(lifecycle, content)) return false;
       const node = $('#payment-countdown');
-      if (!node) return;
+      if (!node) return false;
       const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      if (!Number.isFinite(seconds)) return false;
       node.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-      if (seconds === 0) {
-        clearInterval(paymentClock);
-        const link = $('#vnpay-open');
-        if (link) { link.removeAttribute('href'); link.setAttribute('aria-disabled', 'true'); link.textContent = 'Phiên thanh toán đã hết hạn'; }
-        $('#payment-feedback').textContent = 'Phiên đã hết hạn. Kiểm tra trạng thái nếu bạn vừa thanh toán.';
-      }
+      if (seconds > 0) return true;
+      const link = $('#vnpay-open');
+      if (link) { link.removeAttribute('href'); link.setAttribute('aria-disabled', 'true'); link.textContent = 'Phiên thanh toán đã hết hạn'; }
+      setPaymentFeedback('Phiên đã hết hạn. Kiểm tra trạng thái nếu bạn vừa thanh toán.');
+      return false;
     };
-    tick();
-    if ($('#payment-countdown')) paymentClock = setInterval(tick, 1000);
-    if (manual && p.status === 'PENDING') $('#payment-feedback').textContent = 'Chưa nhận được xác nhận thanh toán. Vui lòng kiểm tra lại sau.';
+    if (manual && p.status === 'PENDING') setPaymentFeedback('Chưa nhận được xác nhận thanh toán. Vui lòng kiểm tra lại sau.');
+    if (Number.isFinite(remaining) && tick()) {
+      const clock = setInterval(() => { if (!tick()) clearInterval(clock); }, 1000);
+      paymentClock = clock;
+    }
     if (p.status === 'PENDING' && !['CANCELLED', 'RETURNED'].includes(p.orderStatus) && paymentPollCount < 24) {
-      paymentTimer = setTimeout(() => { paymentPollCount++; loadPayment(); }, 5000);
+      paymentTimer = setTimeout(() => {
+        if (!paymentPageIsCurrent(lifecycle, content) || paymentLoading) return;
+        paymentPollCount++; loadPayment();
+      }, 5000);
     }
   } catch (err) {
-    if ($('#payment-feedback')) $('#payment-feedback').textContent = err.message;
-    else $('#payment-content').innerHTML = `<div class="payment-state is-warning"><h2 id="payment-heading">Chưa tải được giao dịch</h2><p>${esc(err.message)}</p></div><div class="payment-actions"><button class="btn light" data-payment-refresh>Thử lại</button><a class="link" href="orders.html">Xem đơn hàng</a></div>`;
+    if (!paymentPageIsCurrent(lifecycle, content) || err?.name === 'AbortError') return;
+    if ($('#payment-feedback')) setPaymentFeedback(err.message);
+    else content.innerHTML = `<div class="payment-state is-warning"><h2 id="payment-heading">Chưa tải được giao dịch</h2><p>${esc(err.message)}</p></div><div class="payment-actions"><button class="btn light" data-payment-refresh>Thử lại</button><a class="link" href="orders.html">Xem đơn hàng</a></div>`;
   } finally {
-    paymentLoading = false;
-    const refreshButton = $('[data-payment-refresh]');
-    if (refreshButton) { refreshButton.disabled = false; refreshButton.textContent = 'Kiểm tra trạng thái'; }
+    if (lifecycle === paymentLifecycle) {
+      paymentLoading = false;
+      const refreshButton = paymentPageIsCurrent(lifecycle, content) && $('[data-payment-refresh]');
+      if (refreshButton) { refreshButton.disabled = false; refreshButton.textContent = 'Kiểm tra trạng thái'; }
+    }
   }
 }
 
 function legacyVnpayInit() {
-  clearTimeout(paymentTimer); clearInterval(paymentClock);
-  if (!user()) return;
+  legacyVnpayReset();
+  const content = $('#payment-content');
+  if (!user() || !content) return;
   if (!params.get('order')) {
-    $('#payment-content').innerHTML = `<div class="payment-state is-warning"><h2 id="payment-heading">Chưa xác minh được giao dịch</h2><p>Vui lòng mở đơn hàng để kiểm tra trạng thái thanh toán.</p></div><a class="btn light payment-primary" href="orders.html">Xem đơn hàng của tôi</a>`;
+    content.innerHTML = `<div class="payment-state is-warning"><h2 id="payment-heading">Chưa xác minh được giao dịch</h2><p>Vui lòng mở đơn hàng để kiểm tra trạng thái thanh toán.</p></div><a class="btn light payment-primary" href="orders.html">Xem đơn hàng của tôi</a>`;
     return;
   }
+  paymentLifecycle = new AbortController();
   loadPayment();
 }
 
 document.addEventListener('click', e => { if (e.target.closest('[data-payment-refresh]')) { paymentPollCount = 0; loadPayment(true); } });
 
-window.addEventListener('pageshow', e => { if (e.persisted && /\/payment\.(?:html|php)$/i.test(location.pathname) && new URLSearchParams(location.search).get('provider') === 'vnpay') loadPayment(); });
+window.addEventListener('pagehide', legacyVnpayReset);
 
 window.legacyVnpayPage = legacyVnpayPage;
 window.legacyVnpayInit = legacyVnpayInit;
+window.legacyVnpayReset = legacyVnpayReset;
 })();

@@ -1,5 +1,6 @@
 // Chức năng 16 — Xác thực và đối soát thanh toán. Chỉ hiển thị điểm bất thường; xử lý thật nằm ở ngăn chi tiết đơn.
 import { api, html, mount, $, money, num, dt, vnToday, table, field, orderBadge, payBadge, badge, METHOD_LABEL, REFUND_METHOD } from '../core.js';
+import { exportLink } from '../load-region.js';
 import { openOrder } from './order-detail.js';
 
 const age = h => h < 1 ? 'dưới 1 giờ' : h < 48 ? num(h) + ' giờ' : num(Math.floor(h / 24)) + ' ngày';
@@ -42,7 +43,7 @@ export default {
       ${field('Từ ngày', 'from', { type: 'date', value: vnToday(-29), required: true, attrs: `max="${today}"` })}
       ${field('Đến ngày', 'to', { type: 'date', value: today, required: true, attrs: `max="${today}"` })}
       <a class="btn" id="rc-csv" role="link" aria-disabled="true" download>Xuất dòng tiền theo ngày thu/hoàn (CSV)</a>
-      <p class="muted small grow" style="align-self:center">Khoảng ngày áp dụng cho phần tổng hợp và CSV dòng tiền. Các mục bất thường bên dưới luôn hiển thị toàn bộ.</p></div></div><div id="rc-body"></div>`);
+      <p class="muted small grow" style="align-self:center">Khoảng ngày áp dụng cho phần tổng hợp và CSV dòng tiền (mỗi lần xuất tối đa 366 ngày). Các mục bất thường bên dưới luôn hiển thị toàn bộ.</p></div></div><div id="rc-body"></div>`);
     const body = $('#rc-body', root);
     const fromInput = $('input[name="from"]', root), toInput = $('input[name="to"]', root);
     const csv = $('#rc-csv', root);
@@ -52,15 +53,7 @@ export default {
       body.classList.toggle('loading', busy);
       body.setAttribute('aria-busy', String(busy));
     }
-    function setExport(range) {
-      if (range) {
-        csv.href = api.url('export', { type: 'cashflow', ...range });
-        csv.removeAttribute('aria-disabled');
-      } else {
-        csv.removeAttribute('href');
-        csv.setAttribute('aria-disabled', 'true');
-      }
-    }
+    const setExport = range => exportLink(csv, 'cashflow', range);
     function showError(message) {
       mount(body, html`<div class="notice bad mt" role="alert">${message}</div>`);
     }

@@ -95,7 +95,12 @@ function chat_handle_post(array $data, ?callable $responder = null): array {
     throttle('chat-user-hour', $actor, 50, 60);
     $sid = chat_session(true);
     $userMessageId = $sid !== null ? chat_store($sid, 'USER', $text) : null;
-    $result = $responder ? $responder($data) : sportzone_chat($data, true);
+    if ($responder) {
+        if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+        $result = $responder($data);
+    } else {
+        $result = sportzone_chat($data, true);
+    }
     if ($sid !== null && isset($result['reply']) && is_string($result['reply'])) {
         $result['userMessageId'] = $userMessageId;
         $result['replyMessageId'] = chat_store($sid, 'AI', $result['reply']);

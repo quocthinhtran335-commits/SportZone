@@ -264,6 +264,8 @@ function sportzone_chat(array $data, bool $alreadyChecked = false): array {
 }
 
 function chat_gemini_request(string $key, array $payload): mixed {
+    // Các kiểm tra tài khoản và dữ liệu phiên cho prompt đã xong; không khóa phiên khi chờ Gemini.
+    if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
     if (PHP_SAPI === 'cli' && is_callable($GLOBALS['sportzone_chat_http_transport'] ?? null)) {
         return ($GLOBALS['sportzone_chat_http_transport'])($payload);
     }

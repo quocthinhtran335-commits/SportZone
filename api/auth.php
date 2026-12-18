@@ -7,6 +7,12 @@ require_once __DIR__ . '/core/mailer.php';
 const AUTH_VERIFY_TTL_HOURS = 24;
 const AUTH_RESET_TTL_MINUTES = 60;
 
+// Chỉ gọi sau khi đã ghi token (nếu cần); gửi thư không cần giữ khóa phiên.
+function auth_deliver_mail(string $email, string $subject, string $html, string $text): bool {
+    if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+    return mail_send($email, $subject, $html, $text);
+}
+
 function auth_signup(string $email, string $pw, string $name): array {
     $email = strtolower(trim($email));
     $hash = password_hash($pw, PASSWORD_DEFAULT);
@@ -56,7 +62,7 @@ function auth_verify_link(string $raw): string {
 function auth_send_verification(int $userId, string $email, string $name): bool {
     $raw = auth_issue_token($userId);
     [$subject, $html, $text] = auth_verification_mail($name, auth_verify_link($raw));
-    return mail_send($email, $subject, $html, $text);
+    return auth_deliver_mail($email, $subject, $html, $text);
 }
 
 function auth_verify_email(string $raw): array {
@@ -133,7 +139,7 @@ function auth_send_existing_account_notice(string $email, string $name): bool {
     global $config;
     $base = rtrim((string)$config['app_url'], '/');
     [$subject, $html, $text] = auth_existing_account_mail($name, $base . '/user/login.html', $base . '/user/forgot-password.html');
-    return mail_send($email, $subject, $html, $text);
+    return auth_deliver_mail($email, $subject, $html, $text);
 }
 
 function auth_unverified_duplicate_mail(string $name, string $forgotLink): array {
@@ -162,7 +168,7 @@ function auth_send_unverified_duplicate_notice(string $email, string $name): boo
     global $config;
     $base = rtrim((string)$config['app_url'], '/');
     [$subject, $html, $text] = auth_unverified_duplicate_mail($name, $base . '/user/forgot-password.html');
-    return mail_send($email, $subject, $html, $text);
+    return auth_deliver_mail($email, $subject, $html, $text);
 }
 
 function auth_reset_link(string $raw): string {
@@ -204,7 +210,7 @@ function auth_request_password_reset(string $email): bool {
     try {
         $raw = auth_issue_reset_token((int)$u['user_id']);
         [$subject, $html, $text] = auth_reset_mail($u['full_name'], auth_reset_link($raw));
-        return mail_send($u['email'], $subject, $html, $text);
+        return auth_deliver_mail($u['email'], $subject, $html, $text);
     } catch (Throwable $e) {
         error_log('SportZone password reset mail: ' . $e->getMessage());
         return false;

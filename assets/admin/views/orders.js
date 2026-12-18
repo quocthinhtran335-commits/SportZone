@@ -29,8 +29,8 @@ export default {
         ${select('Vận chuyển', 'ship', [['', 'Mọi trạng thái'], ...Object.entries(SHIP_LABEL)], st.ship)}
         ${field('Từ ngày', 'from', { type: 'date', value: st.from, attrs: `max="${vnToday()}"` })}
         ${field('Đến ngày', 'to', { type: 'date', value: st.to, attrs: `max="${vnToday()}"` })}</div>
-        <div class="filters" style="margin-bottom:12px"><span class="muted small">Xuất dữ liệu (khoảng ngày bên trên, mặc định 30 ngày gần nhất):</span>
-        <a class="btn sm" id="od-csv-o" role="link" aria-disabled="true" download>Đơn hàng theo ngày tạo (CSV)</a><a class="btn sm" id="od-csv-p" role="link" aria-disabled="true" download>Thanh toán theo ngày tạo (CSV)</a></div>`);
+        <div class="filters" style="margin-bottom:12px"><span class="muted small">Xuất dữ liệu (khoảng ngày bên trên, mặc định 30 ngày gần nhất, tối đa 366 ngày):</span>
+        <a class="btn sm" id="od-csv-o" role="link" aria-disabled="true" download>Đơn hàng theo ngày tạo (CSV)</a><a class="btn sm" id="od-csv-p" role="link" aria-disabled="true" download>Thanh toán theo ngày thu (CSV)</a></div>`);
     }
     function csv(range) {
       exportLink($('#od-csv-o', root), 'orders', range);

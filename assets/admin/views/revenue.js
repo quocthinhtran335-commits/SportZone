@@ -27,6 +27,7 @@ export default {
         ${field('Đến ngày', 'to', { type: 'date', value: st.to, attrs: `max="${vnToday()}"` })}
         ${select('Nhóm theo', 'group', [['', 'Tự động'], ['day', 'Ngày'], ['month', 'Tháng']], st.group)}
         <a class="btn" id="rv-csv" role="link" aria-disabled="true" download>Xuất đơn hàng (CSV)</a>
+        <span class="muted small">Mỗi lần xuất CSV tối đa 366 ngày.</span>
       </div></div>`);
     }
     const fetchStats = loadRegion(body, 'stats', (data, range) => {

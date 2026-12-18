@@ -29,5 +29,14 @@ function coupon_calc(array $items,string $code,?array $u,bool $lock=false): arra
 }
 
 function coupon_apply(array $d): void {
-    $code=strtoupper(strval_input($d,'code',50,0)); $u=account(false); coupon_calc(cart_rows($u),$code,$u); $_SESSION['coupon']=$code;
+    throttle('coupon-ip', client_ip(), 120, 15);
+    $u=account(false);
+    if ($u) {
+        $actor = 'user:' . (int)$u['user_id'];
+    } else {
+        $_SESSION['coupon_guest_token'] ??= bin2hex(random_bytes(32));
+        $actor = 'guest:' . $_SESSION['coupon_guest_token'];
+    }
+    throttle('coupon-actor', $actor, 20, 15);
+    $code=strtoupper(strval_input($d,'code',50,0)); coupon_calc(cart_rows($u),$code,$u); $_SESSION['coupon']=$code;
 }

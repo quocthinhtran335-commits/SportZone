@@ -1,14 +1,23 @@
 <?php
 // Đặt hàng (checkout).
 
+const CHECKOUT_PENDING_CAP = 5;
+
 function checkout_order(array $d,array $u): string {
-    global $config;
     $key=strval_input($d,'key',80,16); if(!preg_match('/^[a-zA-Z0-9_-]+$/',$key)) fail('Mã yêu cầu không hợp lệ.');
     return transaction(function()use($d,$u,$key) {
         global $config;
         lock_user((int)$u['user_id']);
         $existing=one('SELECT order_code,user_id FROM Orders WHERE checkout_key=? FOR UPDATE',[$key]);
         if($existing) { if((int)$existing['user_id']!==(int)$u['user_id']) fail('Mã yêu cầu đã được sử dụng.',409); return $existing['order_code']; }
+
+        // Cùng khóa tài khoản khi tạo đơn; đọc dữ liệu mới nhất, chỉ đến ngưỡng cần kiểm tra.
+        // Đơn còn PENDING vẫn giữ hàng cho tới khi hệ thống xử lý hoặc hủy đơn.
+        $pending = query("SELECT order_id FROM Orders WHERE user_id=? AND order_status='PENDING'
+            ORDER BY created_at DESC LIMIT " . CHECKOUT_PENDING_CAP . ' FOR UPDATE', [$u['user_id']])->fetchAll();
+        if (count($pending) >= CHECKOUT_PENDING_CAP) {
+            fail('Bạn đang có ' . CHECKOUT_PENDING_CAP . ' đơn chờ xử lý. Hãy kiểm tra mục Đơn hàng trước khi đặt thêm.', 409, 'CHECKOUT_PENDING_LIMIT');
+        }
 
         $name=strval_input($d,'name',100); $phone=strval_input($d,'phone',11,9); if(!preg_match('/^[0-9]{9,11}$/',$phone)) fail('Số điện thoại không hợp lệ.');
         $address=strval_input($d,'address',250,10); $note=strval_input($d,'note',300,0); $method=$d['payment']??'';
@@ -79,7 +88,10 @@ function checkout_order(array $d,array $u): string {
 
 // Đặt hàng và trả về mã đơn cùng hình thức thanh toán để giao diện chuyển trang.
 function checkout_place(array $d): array {
-    $u=account(); $id=checkout_order($d,$u); $_SESSION['coupon']='';
+    throttle('checkout-ip', client_ip(), 60, 15);
+    $u=account();
+    throttle('checkout-user', 'user:' . (int)$u['user_id'], 10, 15);
+    $id=checkout_order($d,$u); $_SESSION['coupon']='';
     $saved=one('SELECT p.payment_method,p.request_key FROM Payments p JOIN Orders o ON o.order_id=p.order_id WHERE o.order_code=? ORDER BY p.payment_id DESC LIMIT 1',[$id]);
     $qr=preg_match('/^(vietqr|payos)-/',$saved['request_key'])===1;
     return ['id'=>$id,'payment'=>$qr?'VIETQR':$saved['payment_method']];

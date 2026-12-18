@@ -99,7 +99,8 @@ function return_reasons(): array {
 function change_order(array $d,array $u): void {
     $code=strval_input($d,'id',40); $action=$d['operation']??'';
     if(!in_array($action,['cancel','advance','return_request'],true)) fail('Thao tác không hợp lệ.');
-    transaction(function()use($code,$action,$u,$d) {
+    $cancelLinks = transaction(function()use($code,$action,$u,$d) {
+        $cancelLinks = [];
         lock_user((int)$u['user_id']);
         $o=one('SELECT * FROM Orders WHERE order_code=? FOR UPDATE',[$code]);
         if(!$o||($u['role']!=='ADMIN'&&(int)$o['user_id']!==(int)$u['user_id'])) fail('Không tìm thấy đơn hàng.',404);
@@ -119,6 +120,11 @@ function change_order(array $d,array $u): void {
             if($ship && !in_array($ship['shipping_status'],['PENDING','CANCELLED'],true)) fail('Vận đơn đã được bàn giao cho đơn vị vận chuyển, không thể tự hủy.');
             if($ship && $ship['shipping_status']==='PENDING') {
                 query("UPDATE Shipments SET shipping_status='CANCELLED' WHERE shipment_id=?",[$ship['shipment_id']]);
+            }
+            foreach ($pays as $x) {
+                if ($x['payment_status'] !== 'PENDING' || $x['payment_method'] !== 'BANK_TRANSFER') continue;
+                $qr = one("SELECT payment_id,provider,payment_link_id,provider_order_code FROM QR_Payments WHERE payment_id=? AND provider='PAYOS' FOR UPDATE", [$x['payment_id']]);
+                if ($qr) $cancelLinks[] = $qr;
             }
             $resources=lock_cancel_resources_in_tx($o);
             restore_cancel_resources_in_tx($o,$resources,(int)$u['user_id']);
@@ -149,5 +155,9 @@ function change_order(array $d,array $u): void {
         }
         query('UPDATE Orders SET order_status=? WHERE order_id=?',[$status,$o['order_id']]);
         query('INSERT INTO Order_Tracking (order_id,status_update,note,changed_by) VALUES (?,?,?,?)',[$o['order_id'],$status,$note,$u['user_id']]);
+        return $cancelLinks;
     });
+    if ($cancelLinks && !db()->inTransaction()) {
+        foreach ($cancelLinks as $qr) payos_cancel_link_best_effort($qr);
+    }
 }
