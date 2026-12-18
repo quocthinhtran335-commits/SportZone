@@ -42,10 +42,7 @@ try {
     if ($method !== 'POST') fail('Phương thức không được hỗ trợ.', 405);
     if (!isset(STAFF_POST[$action])) fail('Thao tác này chỉ quản trị viên mới được thực hiện.', 403);
     if (!hash_equals($_SESSION['csrf'], $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '')) fail('Phiên làm việc thay đổi. Vui lòng tải lại trang.', 403);
-    $length = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
-    if ($length > 262144) fail('Yêu cầu quá lớn.', 413);
-    $data = json_decode(file_get_contents('php://input'), true, 32, JSON_THROW_ON_ERROR);
-    if (!is_array($data)) fail('Dữ liệu không hợp lệ.');
+    $data = read_json_body(256 * 1024);
     out(call_user_func(STAFF_POST[$action], $data, $u));
 } catch (Throwable $e) {
     $status = 500; $message = 'Không xử lý được yêu cầu. Kiểm tra MySQL, api/core/config.php và nhật ký PHP.'; $code = '';

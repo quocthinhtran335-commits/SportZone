@@ -10,6 +10,8 @@ return [
     'db_password' => '',
     // Trong production phải là URL https:// công khai, không dùng localhost hoặc placeholder.
     'app_url' => 'http://localhost/SportZone',
+    // Chỉ liệt kê IP của reverse proxy trực tiếp chuyển tiếp HTTPS.
+    'trusted_proxies' => [],
     'gemini_api_key' => '',
     'bank' => [
         'enabled' => false,

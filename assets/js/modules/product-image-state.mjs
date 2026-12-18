@@ -12,7 +12,25 @@ export function normalizeProductImage(image) {
 
 export function productImageUrl(image) {
   const path = normalizeProductImage(image);
-  return new URL(/^(?:images|assets)\//.test(path) ? '../' + path : path, document.baseURI).href;
+  try {
+    const url = new URL(/^(?:images|assets)\//.test(path) ? '../' + path : path, document.baseURI);
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url.href;
+  } catch {
+    // An invalid stored URL should not interrupt rendering or refreshing the catalog.
+  }
+  try {
+    const fallback = new URL('../' + PLACEHOLDER_IMAGE, document.baseURI);
+    if (fallback.protocol === 'http:' || fallback.protocol === 'https:') return fallback.href;
+  } catch {
+    // Leave a known relative asset when the page has no usable HTTP(S) base.
+  }
+  return '../' + PLACEHOLDER_IMAGE;
+}
+
+// CSS string quoting, separate from the HTML escaping used by the inline style template.
+export function productImageCssValue(image) {
+  const url = productImageUrl(image).replace(/[\\'")\r\n\f]/g, c => '\\' + c.charCodeAt(0).toString(16) + ' ');
+  return 'url("' + url + '")';
 }
 
 export function paintProductImages(images) {
@@ -20,12 +38,12 @@ export function paintProductImages(images) {
   document.querySelectorAll?.('[data-product-id]').forEach(node => {
     const image = images.get(Number(node.dataset.productId));
     if (!image) return;
-    const url = productImageUrl(image);
     if (node.tagName === 'IMG') {
+      const url = productImageUrl(image);
       if (node.hasAttribute?.('srcset')) node.removeAttribute('srcset');
       if (node.src !== url) node.src = url;
     } else {
-      node.style.setProperty('--img', 'url(' + JSON.stringify(url) + ')');
+      node.style.setProperty('--img', productImageCssValue(image));
     }
   });
 }

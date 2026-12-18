@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/image-url.php';
 // Các tiện ích dùng chung cho thông báo thay đổi ảnh sản phẩm.
 
 function product_primary_image_url(int $productId): ?string {
@@ -12,12 +13,16 @@ function product_primary_image_url(int $productId): ?string {
     return $url;
 }
 
-function product_image_url_is_public(string $url): bool {
-    if (strlen($url) > 1000) return false;
-    if (preg_match('#^(?:images|assets)/[A-Za-z0-9._\\-/]+$#', $url)) {
-        return strpos($url, '..') === false;
+function realtime_publish_url_is_loopback(string $url): bool {
+    if (!preg_match('#^https?://#i', $url) || preg_match('~[\x00-\x20\x7f\\\\]~', $url)) {
+        return false;
     }
-    return (bool)preg_match('#^https?://#i', $url) && filter_var($url, FILTER_VALIDATE_URL) !== false;
+    $parts = parse_url($url);
+    if ($parts === false || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])) {
+        return false;
+    }
+    $host = strtolower((string)($parts['host'] ?? ''));
+    return in_array($host, ['127.0.0.1', 'localhost', '[::1]'], true);
 }
 
 function realtime_publish_product_image(int $productId): void {
@@ -33,9 +38,8 @@ function realtime_publish_product_image(int $productId): void {
         if ($productId > 0 && $token === '') error_log('SportZone realtime: publish skipped because realtime.token is empty');
         return;
     }
-    $host = strtolower((string)(parse_url($url, PHP_URL_HOST) ?? ''));
-    if (!in_array(trim($host, '[]'), ['127.0.0.1', 'localhost', '::1'], true)) {
-        error_log('SportZone realtime: publish_url must point to loopback');
+    if (!realtime_publish_url_is_loopback($url)) {
+        error_log('SportZone realtime: publish_url must use HTTP(S) and point to loopback');
         return;
     }
     $body = json_encode(['type' => 'product.image.changed', 'productId' => $productId], JSON_UNESCAPED_SLASHES);
@@ -53,6 +57,7 @@ function realtime_publish_product_image(int $productId): void {
             CURLOPT_POSTFIELDS => $body,
             CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'X-SportZone-Token: ' . $token],
             CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_CONNECTTIMEOUT_MS => $timeoutMs,
             CURLOPT_TIMEOUT_MS => $timeoutMs,
         ]);
@@ -68,6 +73,8 @@ function realtime_publish_product_image(int $productId): void {
             'content' => $body,
             'timeout' => $timeoutMs / 1000,
             'ignore_errors' => true,
+            'follow_location' => 0,
+            'max_redirects' => 0,
         ]]);
         $response = @file_get_contents($url, false, $context);
         $status = (int)preg_replace('/^HTTP\\/\\S+\\s+(\\d+).*$/m', '$1', (string)($http_response_header[0] ?? '0'));

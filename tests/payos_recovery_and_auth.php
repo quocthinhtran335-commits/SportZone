@@ -80,7 +80,8 @@ function create_payos_order(int $orderId, string $code, int $userId, int $amount
 }
 
 function make_lookup(array $data): array {
-    $transactions = $data['transactions'] ?? [];
+    $data['transactions'] = $data['transactions'] ?? [];
+    $transactions = $data['transactions'];
     foreach ($transactions as $index => $tx) {
         ksort($tx, SORT_STRING);
         $transactions[$index] = $tx;
@@ -183,7 +184,15 @@ try {
                         'description' => 'Thanh toan ' . $qr2['description'],
                     ]],
                 ];
-                return make_lookup($respData);
+                $signed = make_lookup($respData);
+                check(payos_verify_lookup($signed), 'PAID lookup verifier accepts authentic fixture');
+                $unsigned = $signed;
+                unset($unsigned['signature']);
+                check(!payos_verify_lookup($unsigned), 'PAID lookup verifier rejects absent signature');
+                $invalid = $signed;
+                $invalid['signature'] = str_repeat($signed['signature'][0] === '0' ? '1' : '0', 64);
+                check(!payos_verify_lookup($invalid), 'PAID lookup verifier rejects incorrect signature');
+                return $signed;
         }
         throw new RuntimeException("Unexpected payos_http call: $method $path");
     };
@@ -292,6 +301,38 @@ try {
     check(a_reconcile()['counts']['payos_reconcile'] === 1, 'SZ-REC-CANCEL appears in payos_reconcile before cancel');
     a_order_cancel(['code' => 'SZ-REC-CANCEL', 'reason' => 'Khách đổi ý hủy đơn'], $admin);
     check(a_reconcile()['counts']['payos_reconcile'] === 0 && attention_counts()['mismatch'] === 0, 'cancelled flagged PayOS order drops from payos_reconcile and mismatch');
+
+    $lookupAfterCancel = false;
+    $GLOBALS['payos_http_transport'] = function () use (&$lookupAfterCancel): array {
+        $lookupAfterCancel = true;
+        throw new LogicException('Cancelled order must not contact PayOS');
+    };
+    rejected(fn() => a_payos_reconcile(['paymentId' => 1004], $admin), 409, '', 'manual PayOS reconciliation rejects cancelled order');
+    check(!$lookupAfterCancel, 'manual reconciliation of cancelled order does not perform provider lookup');
+
+    // Một mã hoàn tiền biểu thị một yêu cầu cố định, kể cả khi thử lại.
+    $refundRequest = ['paymentId' => 1001, 'amount' => 125000, 'method' => 'BANK_TRANSFER', 'reason' => 'Khách trả lại hàng', 'key' => 'test-refund-request-1001'];
+    $refund = a_refund_create($refundRequest, $admin);
+    check(($refund['duplicate'] ?? null) === false && count($refund['refunds']) === 1, 'first refund creates one request and returns duplicate=false');
+    $refundReplay = a_refund_create($refundRequest, $admin);
+    check(($refundReplay['duplicate'] ?? null) === true && $refundReplay['refunds'] === $refund['refunds'], 'refund retry returns the same order refund with duplicate=true, even when refund balance is exhausted');
+    foreach ([
+        'amount' => 124999,
+        'method' => 'CASH',
+        'reason' => 'Khách trả hàng lần khác',
+        'paymentId' => 1002,
+    ] as $field => $value) {
+        rejected(
+            fn() => a_refund_create(array_replace($refundRequest, [$field => $value]), $admin),
+            409,
+            'REFUND_REQUEST_CONFLICT',
+            'refund key reuse with different ' . $field . ' returns 409'
+        );
+    }
+    check((int)one('SELECT COUNT(*) n FROM Refunds WHERE order_id IN (1001,1002)')['n'] === 1
+        && (int)one("SELECT COUNT(*) n FROM Admin_Audit_Logs WHERE action='refund_create'")['n'] === 1
+        && (int)one("SELECT COUNT(*) n FROM Order_Tracking WHERE order_id=1001 AND note LIKE 'Tạo yêu cầu hoàn tiền%'")['n'] === 1,
+        'refund replays and conflicts have no duplicate refund, audit or tracking writes');
 
     unset($GLOBALS['payos_http_transport']);
 

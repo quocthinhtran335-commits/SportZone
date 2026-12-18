@@ -14,9 +14,7 @@ try {
     if($action==='state' && $_SERVER['REQUEST_METHOD']==='GET') { echo json_encode(['ok'=>true,'data'=>state()],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR); exit; }
     if($_SERVER['REQUEST_METHOD']!=='POST') fail('Phương thức không được hỗ trợ.',405);
     if(!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??'')) fail('Phiên làm việc thay đổi. Vui lòng tải lại trang.',403);
-    if((int)($_SERVER['CONTENT_LENGTH']??0)>16384) fail('Yêu cầu quá lớn.',413);
-    $d=json_decode(file_get_contents('php://input'),true,32,JSON_THROW_ON_ERROR);
-    if(!is_array($d)) fail('Dữ liệu không hợp lệ.');
+    $d=read_json_body(16 * 1024);
     switch($action) {
         case 'signup': echo json_encode(['ok'=>true,'data'=>account_signup($d)],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR); exit;
         case 'login': account_login($d); break;

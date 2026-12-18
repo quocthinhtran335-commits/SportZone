@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../core/image-url.php';
 // Hàm dùng chung cho API quản trị (api/admin.php). Không gọi trực tiếp từ trình duyệt.
 // Thời gian trong DB luôn là UTC; giao diện quản trị dùng giờ Việt Nam (UTC+7).
 
@@ -127,9 +128,7 @@ function valid_slug(string $s): bool { return (bool)preg_match('/^[a-z0-9]+(?:-[
 
 // Chỉ cho phép đường dẫn ảnh tương đối trong website hoặc URL http(s) hợp lệ.
 function valid_image_url(string $u): bool {
-    if (strlen($u) > 1000) return false;
-    if (preg_match('#^(?:images|assets)/[A-Za-z0-9._\-/]+$#', $u) && strpos($u, '..') === false) return true;
-    return (bool)preg_match('#^https?://#i', $u) && filter_var($u, FILTER_VALIDATE_URL) !== false;
+    return product_image_url_is_public($u);
 }
 
 // ── Giao dịch có thử lại khi deadlock/timeout khóa (quy tắc backend mục A.2) ─

@@ -49,14 +49,12 @@ try {
     if ($method !== 'POST') fail('Phương thức không được hỗ trợ.', 405);
     if (!isset(ADMIN_POST[$action])) fail('Chức năng không tồn tại.', 404);
     if (!hash_equals($_SESSION['csrf'], $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '')) fail('Phiên làm việc thay đổi. Vui lòng tải lại trang.', 403);
-    $length = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
     $data = [];
     if ($action === 'image_upload') {
-        if ($length > 6 * 1024 * 1024) fail('Ảnh tối đa 5 MB.', 413);
+        // PHP parses multipart before this script. The web server must cap the entire upload.
+        if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 6 * 1024 * 1024) fail('Ảnh tối đa 5 MB.', 413);
     } else {
-        if ($length > 262144) fail('Yêu cầu quá lớn.', 413);
-        $data = json_decode(file_get_contents('php://input'), true, 32, JSON_THROW_ON_ERROR);
-        if (!is_array($data)) fail('Dữ liệu không hợp lệ.');
+        $data = read_json_body(256 * 1024);
     }
     out(call_user_func(ADMIN_POST[$action], $data, $admin));
 } catch (Throwable $e) {

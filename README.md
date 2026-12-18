@@ -7,6 +7,10 @@ Tạo cơ sở dữ liệu: mở phpMyAdmin, import tệp database/01_install_ne
 Nếu nâng cấp từ database cũ: sao lưu trước, chạy database/02_upgrade_existing.sql, rồi chạy C:\xampp\php\php.exe tools/migrate.php để áp dụng các migration còn lại.
 Nếu đã nâng cấp đến 06: sao lưu rồi chạy C:\xampp\php\php.exe tools/migrate.php để tạo Inventory_Requests trước khi dùng API kho mới. Không dùng --baseline để bỏ qua migration 07.
 Cấu hình: sao chép api/core/config.local.example.php thành api/core/config.local.php rồi điền thông tin kết nối database, email và thanh toán. Tệp này đã bị chặn commit nên không lo lộ thông tin.
+Nếu dùng reverse proxy kết thúc HTTPS, chỉ thêm IP của proxy kết nối trực tiếp (địa chỉ PHP thấy trong `REMOTE_ADDR`) vào `trusted_proxies` trong `api/core/config.local.php`. Mặc định danh sách rỗng và bỏ qua `X-Forwarded-Proto`; HTTPS trực tiếp vẫn hoạt động. Dùng địa chỉ IPv4/IPv6 cụ thể, không dùng CIDR. Proxy phải ghi đè `X-Forwarded-Proto` bằng một giá trị `https` hoặc `http`, không giữ header do khách gửi lên và không nối chuỗi nhiều giá trị. Chỉ cho phép proxy đã cấu hình kết nối tới máy chủ ứng dụng nếu triển khai qua proxy.
+
+Các yêu cầu JSON của API cửa hàng có giới hạn 16 KiB; API quản trị và nhân viên giới hạn 256 KiB. PHP tự xử lý multipart trước khi chạy API tải ảnh; trên Apache, `api/.htaccess` giới hạn toàn bộ yêu cầu đến `api/admin.php` ở 6 MiB, và ứng dụng giữ giới hạn 5 MiB mỗi ảnh. Nếu máy chủ không dùng `.htaccess`, cấu hình giới hạn toàn yêu cầu 6 MiB tương đương cho đầu mối quản trị ở máy chủ web/proxy. Kiểm tra thêm `upload_max_filesize = 5M` và `post_max_size = 6M` trong cấu hình PHP của máy chủ.
+
 Mở http://localhost/SportZone/ để kiểm tra. Có thể gọi http://localhost/SportZone/api/health.php để xem kết nối database có ổn không.
 Tạo tài khoản quản trị: đăng ký tài khoản thường trên website, lấy link xác thực email trong thư mục storage/mail/ (khi chạy local), sau đó cấp quyền bằng lệnh C:\xampp\php\php.exe tools/account.php admin email@example.com. Đăng nhập quản trị tại http://localhost/SportZone/admin/admin-login.html.
 

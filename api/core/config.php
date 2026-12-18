@@ -10,6 +10,8 @@ $config = [
     'app_url' => rtrim(getenv('APP_URL') ?: 'http://localhost/SportZone', '/'),
     // Chỉ quảng bá các mã công khai này. Đặt chuỗi rỗng trong config.local.php để tắt.
     'public_coupon_codes' => 'SPORT10,FREESHIP',
+    // Chỉ liệt kê IP của reverse proxy trực tiếp chuyển tiếp HTTPS.
+    'trusted_proxies' => [],
     'gemini_api_key' => getenv('GEMINI_API_KEY') ?: '',
     // Chỉ bật sau khi đã nhập tài khoản ngân hàng của cửa hàng.
     'bank' => ['enabled' => false, 'name' => '', 'account' => '', 'owner' => ''],
@@ -59,7 +61,7 @@ $config = [
 ];
 
 if (!function_exists('config_is_https_request')) {
-    function config_is_https_request(): bool {
+    function config_is_https_request(array $cfg = []): bool {
         $https = $_SERVER['HTTPS'] ?? '';
         if (!empty($https) && strtolower((string)$https) !== 'off') {
             return true;
@@ -67,8 +69,19 @@ if (!function_exists('config_is_https_request')) {
         if ((int)($_SERVER['SERVER_PORT'] ?? 0) === 443) {
             return true;
         }
-        $forwardedProto = strtolower(trim(explode(',', (string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))[0]));
-        return $forwardedProto === 'https';
+        $proxies = $cfg['trusted_proxies'] ?? [];
+        $remote = $_SERVER['REMOTE_ADDR'] ?? '';
+        if (!is_array($proxies) || !is_string($remote) || !filter_var($remote, FILTER_VALIDATE_IP)) {
+            return false;
+        }
+        $address = inet_pton($remote);
+        foreach ($proxies as $proxy) {
+            if (is_string($proxy) && filter_var($proxy, FILTER_VALIDATE_IP) && inet_pton($proxy) === $address) {
+                // Require the immediate proxy to replace this header with one value.
+                return strtolower(trim((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))) === 'https';
+            }
+        }
+        return false;
     }
 }
 
@@ -105,7 +118,7 @@ if (!function_exists('config_validate')) {
             $errors[] = 'app_url must be a public https:// URL in production';
         }
 
-        if ($checkRequest && !config_is_https_request()) {
+        if ($checkRequest && !config_is_https_request($cfg)) {
             $errors[] = 'HTTPS request is required in production';
         }
 

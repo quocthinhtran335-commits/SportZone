@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../core/image-url.php';
 // Danh mục sản phẩm.
 
 function categories(): array {
@@ -33,7 +34,7 @@ function catalog(): array {
         $out[] = [
             'id' => $p['slug'], 'productId' => (int)$p['product_id'], 'name' => $p['name'],
             'brand' => $p['brand'] ?? 'SportZone', 'cat' => $p['cat'], 'catName' => $p['cat_name'],
-            'description' => $p['description'] ?? '', 'image' => $p['image'] ?: 'assets/icons/product-placeholder.svg',
+            'description' => $p['description'] ?? '', 'image' => product_image_url_or_placeholder($p['image']),
             'price' => $offer['price'], 'originalPrice' => $offer['originalPrice'],
             'sizes' => array_column($variants, 'size'), 'variants' => $variants, 'stock' => $stock,
         ];

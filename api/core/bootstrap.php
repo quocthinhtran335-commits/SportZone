@@ -31,7 +31,7 @@ function apply_security_headers(bool $isApi = true): void {
     if ($isApi) {
         header('Cache-Control: no-store');
     }
-    if (($config['app_env'] ?? 'local') === 'production' && config_is_https_request()) {
+    if (($config['app_env'] ?? 'local') === 'production' && config_is_https_request($config)) {
         header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
     }
 }
@@ -47,7 +47,7 @@ function start_app_session(): void {
     ini_set('session.use_strict_mode', '1');
     session_set_cookie_params([
         'httponly' => true,
-        'secure' => (($config['app_env'] ?? 'local') === 'production' || config_is_https_request()),
+        'secure' => (($config['app_env'] ?? 'local') === 'production' || config_is_https_request($config)),
         'samesite' => 'Lax',
         'path' => $path,
     ]);
@@ -70,6 +70,16 @@ class ApiError extends RuntimeException {
     public function __construct(string $message,int $status=422,string $code='') { parent::__construct($message,$status); $this->apiCode=$code; }
 }
 function fail(string $message, int $status=422, string $code=''): void { throw new ApiError($message,$status,$code); }
+// Content-Length is only an early check. Bound the actual read before decoding JSON.
+function read_json_body(int $limit, string $input = 'php://input'): array {
+    if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > $limit) fail('Yêu cầu quá lớn.', 413);
+    $raw = file_get_contents($input, false, null, 0, $limit + 1);
+    if ($raw === false) fail('Không đọc được dữ liệu yêu cầu.', 400);
+    if (strlen($raw) > $limit) fail('Yêu cầu quá lớn.', 413);
+    $data = json_decode($raw, true, 32, JSON_THROW_ON_ERROR);
+    if (!is_array($data)) fail('Dữ liệu không hợp lệ.');
+    return $data;
+}
 function transaction(callable $fn) {
     if (db()->inTransaction()) {
         return $fn();

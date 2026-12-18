@@ -3,6 +3,7 @@ import {
   beginStateRequest,
   completeStateRequest,
   paintProductImages,
+  productImageCssValue,
   reconcileStateImages,
   registerStateRequest,
   settleStateRequest,
@@ -53,7 +54,7 @@ export const read = (key, fallback) => state.data[key] ?? fallback;
 export const user = () => state.data.user;
 export const product = id => state.products.find(p => p.id === id);
 export const M = u => /^(images|assets)\//.test(u || '') ? '../' + u : u;
-export const bgVar = p => `--img:url('${esc(new URL(/^(images|assets)\//.test(p.image || '') ? '../' + p.image : p.image, document.baseURI).href)}')`;
+export const bgVar = p => '--img:' + esc(productImageCssValue(p?.image));
 export const currentPath = () => state.page + location.search;
 
 export const icons = {

@@ -247,18 +247,42 @@ function a_refund_create(array $d, array $admin): array {
     $reason = str_in($d, 'reason', 400, 3, 'Lý do hoàn tiền');
     $key = str_in($d, 'key', 80, 16, 'Mã yêu cầu');
     if (!preg_match('/^[A-Za-z0-9_-]+$/', $key)) fail('Mã yêu cầu không hợp lệ.');
+    $requestKey = 'adm-' . $key;
+    $findReplay = static function () use ($requestKey, $pid, $amount, $method, $reason): ?array {
+        $saved = one(
+            'SELECT payment_id,amount,refund_method,reason FROM Refunds WHERE request_key=? FOR UPDATE',
+            [$requestKey]
+        );
+        if (!$saved) return null;
+        // Refunds.amount là DECIMAL(15,2); số tiền VND đầu vào là số nguyên.
+        if ((int)$saved['payment_id'] !== $pid || (string)$saved['amount'] !== $amount . '.00'
+            || $saved['refund_method'] !== $method || $saved['reason'] !== $reason) {
+            fail('Mã yêu cầu hoàn tiền đã được dùng với dữ liệu khác.', 409, 'REFUND_REQUEST_CONFLICT');
+        }
+        return $saved;
+    };
     $first = one('SELECT order_id FROM Payments WHERE payment_id=?', [$pid]);
-    if (!$first) fail('Không tìm thấy thanh toán.', 404);
-    $code = tx(function () use ($pid, $first, $amount, $method, $reason, $key, $admin) {
+    $result = tx(function () use ($pid, $first, $amount, $method, $reason, $requestKey, $findReplay, $admin) {
+        if (!$first) {
+            $findReplay();
+            fail('Không tìm thấy thanh toán.', 404);
+        }
         $o = one('SELECT * FROM Orders WHERE order_id=? FOR UPDATE', [$first['order_id']]);
         $pays = lock_payments((int)$o['order_id']);
+        if ($findReplay()) return ['code' => $o['order_code'], 'duplicate' => true];
         $p = null; foreach ($pays as $x) if ((int)$x['payment_id'] === $pid) $p = $x;
         if (!$p || $p['payment_status'] !== 'SUCCESS') fail('Chỉ hoàn tiền cho khoản thanh toán đã thu thành công.');
-        if (one('SELECT refund_id FROM Refunds WHERE request_key=?', ['adm-' . $key])) return $o['order_code'];
         $committed = (int)one("SELECT COALESCE(SUM(amount),0) AS s FROM Refunds WHERE payment_id=? AND status IN ('PENDING','SUCCESS')", [$pid])['s'];
         $remain = (int)$p['amount'] - $committed;
         if ($amount > $remain) fail('Số tiền hoàn vượt phần còn có thể hoàn (' . money_vn(max(0, $remain)) . ').', 409);
-        query("INSERT INTO Refunds (payment_id,order_id,request_key,refund_method,amount,reason,status) VALUES (?,?,?,?,?,?,'PENDING')", [$pid, $o['order_id'], 'adm-' . $key, $method, $amount, $reason]);
+        try {
+            query("INSERT INTO Refunds (payment_id,order_id,request_key,refund_method,amount,reason,status) VALUES (?,?,?,?,?,?,'PENDING')",
+                [$pid, $o['order_id'], $requestKey, $method, $amount, $reason]);
+        } catch (PDOException $e) {
+            // Ở READ COMMITTED, thao tác trên đơn khác có thể ghi cùng khóa sau SELECT.
+            if ((int)($e->errorInfo[1] ?? 0) !== 1062 || !$findReplay()) throw $e;
+            return ['code' => $o['order_code'], 'duplicate' => true];
+        }
         $refundId = (int)db()->lastInsertId();
         track((int)$o['order_id'], $o['order_status'], 'Tạo yêu cầu hoàn tiền ' . money_vn($amount) . ': ' . $reason, (int)$admin['user_id']);
         audit_log($admin, 'refund_create', 'refund', (string)$refundId, 'Tạo hoàn tiền ' . money_vn($amount) . ' cho đơn ' . $o['order_code'], [
@@ -270,9 +294,9 @@ function a_refund_create(array $d, array $admin): array {
             'method' => $method,
             'reason' => $reason,
         ]);
-        return $o['order_code'];
+        return ['code' => $o['order_code'], 'duplicate' => false];
     });
-    return order_detail($code);
+    return order_detail($result['code']) + ['duplicate' => $result['duplicate']];
 }
 
 function a_refund_update(array $d, array $admin): array {

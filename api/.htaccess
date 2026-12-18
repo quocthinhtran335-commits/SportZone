@@ -6,3 +6,8 @@ Options -Indexes
 <FilesMatch "^\.env(?:\..*)?$">
     Require all denied
 </FilesMatch>
+
+# Cap the entire upload at Apache before PHP's multipart parser handles it.
+<Files "admin.php">
+    LimitRequestBody 6291456
+</Files>

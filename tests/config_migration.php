@@ -50,8 +50,9 @@ try {
     check(config_is_https_request(), 'SERVER_PORT=443 string detected as HTTPS');
     $_SERVER = ['SERVER_PORT' => 443];
     check(config_is_https_request(), 'SERVER_PORT=443 int detected as HTTPS');
-    $_SERVER = ['HTTP_X_FORWARDED_PROTO' => 'https'];
-    check(config_is_https_request(), 'X-Forwarded-Proto=https detected as HTTPS');
+    $_SERVER = ['REMOTE_ADDR' => '192.0.2.10', 'HTTP_X_FORWARDED_PROTO' => 'https'];
+    check(!config_is_https_request(), 'forwarded protocol ignored without a configured proxy');
+    check(config_is_https_request(['trusted_proxies' => ['192.0.2.10']]), 'forwarded HTTPS accepted from the configured proxy');
 
     // 2. Local config validation allows dev defaults even with $checkRequest=true
     $localCfg = [
@@ -112,6 +113,10 @@ try {
     check(config_validate($validProd, true) === [], 'valid production config passes on HTTPS request');
     config_assert_valid($validProd, true);
     check(true, 'config_assert_valid passes on valid production config');
+    $_SERVER = ['REMOTE_ADDR' => '192.0.2.10', 'HTTP_X_FORWARDED_PROTO' => 'https', 'SERVER_PORT' => '80'];
+    check(config_validate($validProd, true) === ['HTTPS request is required in production'], 'production ignores forwarded HTTPS without a trusted proxy');
+    $prodProxy = $validProd + ['trusted_proxies' => ['192.0.2.10']];
+    check(config_validate($prodProxy, true) === [], 'production detects proxy HTTPS from the config being validated');
 
     $prodMailDriver = $validProd;
     $prodMailDriver['mail'] = ['driver' => 'mail', 'from' => 'no-reply@sportzone.vn'];
