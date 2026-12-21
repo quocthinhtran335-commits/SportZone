@@ -19,8 +19,8 @@ Cấu trúc thư mục
 - admin/: giao diện HTML cho quản trị viên (admin.html, admin-login.html) và nhân viên (staff.html).
 - assets/js/: JavaScript phía khách hàng. app.js khởi động trang, các chức năng nằm trong modules/ (forms.js gom các form đơn giản như liên hệ và đánh giá), pages/ và legacy/.
 - assets/panel/: tài nguyên trang quản trị và nhân viên — shared/ (core.js, usercard.js, load-region.js, charts.js, panel.css), admin/ (main.js, login, views/) và staff/ (main.js, views/).
-- api/: đầu mối xử lý phía máy chủ — index.php (cửa hàng), admin.php (quản trị), staff.php (nhân viên), chat.php (chatbot). Thư viện dùng chung nằm trong api/core/ (cấu hình, bootstrap, auth, mailer, realtime, panel-api.php), hàm cửa hàng trong api/shop/, hàm quản trị trong api/admin/, cổng thanh toán trong api/payments/.
-- database/: các script tạo và nâng cấp cơ sở dữ liệu.
+- api/: đầu mối xử lý phía máy chủ — index.php (cửa hàng), admin.php (quản trị), staff.php (nhân viên), chat.php (chatbot). Thư viện dùng chung nằm trong api/core/ (cấu hình, bootstrap, auth, mailer, realtime, panel-api.php), hàm cửa hàng trong api/shop/, hàm quản trị trong api/admin/ (thao tác đơn hàng tách gọn thành orders-actions.php, payments-actions.php, shipments-actions.php, returns-actions.php), cổng thanh toán trong api/payments/.
+- database/: script cài mới (01_install_new.sql), nâng cấp cũ (02_upgrade_existing.sql) và thư mục migrations/ chứa các migration 03..07 (tự động đọc bởi tools/migrate.php).
 - tools/: công cụ chạy bằng dòng lệnh như cấp quyền admin, sao lưu database, dọn dữ liệu cũ.
 - tests/: kiểm thử được chia thành php/ (API & DB), js/ (unit test Node.js) và ui/ (Playwright Python). Xem tests/README.md.
 - realtime/: dịch vụ Node.js WebSocket cập nhật ảnh sản phẩm theo thời gian thực.

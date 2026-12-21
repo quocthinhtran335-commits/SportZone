@@ -26,7 +26,7 @@ function migrate_ensure_table(?PDO $pdo = null): void {
 }
 
 function migrate_discover(?string $dir = null): array {
-    $dir = $dir ?? (dirname(__DIR__) . '/database');
+    $dir = $dir ?? (dirname(__DIR__) . '/database/migrations');
     if (!is_dir($dir)) {
         throw new RuntimeException('Migrations directory not found: ' . $dir);
     }

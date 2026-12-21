@@ -33,7 +33,7 @@ try {
         CREATE TABLE Order_Tracking(order_id BIGINT,status_update VARCHAR(30),note TEXT) ENGINE=InnoDB;
         CREATE TABLE Refunds(payment_id BIGINT,order_id BIGINT,request_key VARCHAR(100) UNIQUE,refund_method VARCHAR(30),amount DECIMAL(15,2),reason TEXT,status VARCHAR(20)) ENGINE=InnoDB;
         CREATE TABLE Api_Rate_Limits(bucket_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,attempts INT NOT NULL DEFAULT 0,window_start DATETIME NOT NULL,KEY idx_rate_window(window_start)) ENGINE=InnoDB;");
-    db()->exec(file_get_contents(__DIR__.'/../../database/03_vietqr_payos.sql'));
+    db()->exec(file_get_contents(__DIR__.'/../../database/migrations/03_vietqr_payos.sql'));
     check(qr_ready(),'configured manual VietQR is ready');
     fixture(1,false);
     $m=qr_payment(['id'=>'SZ-TEST-1'],['user_id'=>1],true);

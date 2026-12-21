@@ -4,7 +4,7 @@ if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 require __DIR__ . '/../api/core/bootstrap.php';
 require __DIR__ . '/../api/payments/qr-payment.php';
 if (in_array('--migrate', $argv, true)) {
-    db()->exec(file_get_contents(__DIR__ . '/../database/03_vietqr_payos.sql'));
+    db()->exec(file_get_contents(__DIR__ . '/../database/migrations/03_vietqr_payos.sql'));
     echo "QR_Payments schema ready (existing orders unchanged).\n";
 }
 echo 'VietQR: ' . (qr_ready() ? 'READY' : 'Missing configuration') . PHP_EOL;
