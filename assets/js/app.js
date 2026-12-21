@@ -8,8 +8,7 @@ import { header, footer } from './modules/layout.js';
 import { uiClickHandlers, syncOffers } from './modules/ui.js';
 import { wishlistClickHandlers } from './modules/wishlist.js';
 import { orderClickHandlers, orderLockedClickHandlers, returnForm } from './modules/orders.js';
-import { reviewForm } from './modules/reviews.js';
-import { contactForm } from './modules/contact.js';
+import { reviewForm, contactForm } from './modules/forms.js';
 import { checkoutForm } from './modules/checkout.js';
 import { initRealtime } from './modules/realtime.js';
 

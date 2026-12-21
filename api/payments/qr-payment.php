@@ -1,5 +1,5 @@
 <?php
 declare(strict_types=1);
-// Điểm nạp thanh toán QR: giữ tên cũ để shop.php, payos-webhook.php, tests/ và tools/ không phải sửa.
+// Điểm nạp chung cho thanh toán QR (PayOS + VietQR), dùng bởi shop.php, admin.php, payos-webhook.php, tests/php/ và tools/.
 require_once __DIR__ . '/payos.php';
 require_once __DIR__ . '/vietqr.php';

@@ -15,13 +15,20 @@ Mở http://localhost/SportZone/ để kiểm tra. Có thể gọi http://localh
 Tạo tài khoản quản trị: đăng ký tài khoản thường trên website, lấy link xác thực email trong thư mục storage/mail/ (khi chạy local), sau đó cấp quyền bằng lệnh C:\xampp\php\php.exe tools/account.php admin email@example.com. Đăng nhập quản trị tại http://localhost/SportZone/admin/admin-login.html.
 
 Cấu trúc thư mục
-user/: các trang dành cho khách hàng (trang chủ, sản phẩm, giỏ hàng, thanh toán, đơn hàng...).
-assets/js/: JavaScript phía khách hàng. app.js khởi động trang, các chức năng nằm trong modules/ (sản phẩm, giỏ hàng, tài khoản...).
-admin/: giao diện quản trị và nhân viên.
-api/: các đầu mối xử lý phía máy chủ. api/index.php nhận yêu cầu và chuyển tới hàm xử lý theo tham số action. Các hàm của cửa hàng nằm trong api/shop/ (danh mục, giỏ hàng, yêu thích, đơn hàng, thanh toán, chatbot). api/core/ chứa cấu hình, kết nối PDO, session, CSRF và gửi email.
-database/: các script tạo và nâng cấp cơ sở dữ liệu.
-tools/: công cụ chạy bằng dòng lệnh như cấp quyền admin, sao lưu database, dọn dữ liệu cũ.
-storage/: nơi lưu email gửi đi ở chế độ local và các bản sao lưu database.
+- user/: các trang dành cho khách hàng (trang chủ, sản phẩm, giỏ hàng, thanh toán, đơn hàng...).
+- admin/: giao diện HTML cho quản trị viên (admin.html, admin-login.html) và nhân viên (staff.html).
+- assets/js/: JavaScript phía khách hàng. app.js khởi động trang, các chức năng nằm trong modules/ (forms.js gom các form đơn giản như liên hệ và đánh giá), pages/ và legacy/.
+- assets/panel/: tài nguyên trang quản trị và nhân viên — shared/ (core.js, usercard.js, load-region.js, charts.js, panel.css), admin/ (main.js, login, views/) và staff/ (main.js, views/).
+- api/: đầu mối xử lý phía máy chủ — index.php (cửa hàng), admin.php (quản trị), staff.php (nhân viên), chat.php (chatbot). Thư viện dùng chung nằm trong api/core/ (cấu hình, bootstrap, auth, mailer, realtime, panel-api.php), hàm cửa hàng trong api/shop/, hàm quản trị trong api/admin/, cổng thanh toán trong api/payments/.
+- database/: các script tạo và nâng cấp cơ sở dữ liệu.
+- tools/: công cụ chạy bằng dòng lệnh như cấp quyền admin, sao lưu database, dọn dữ liệu cũ.
+- tests/: kiểm thử được chia thành php/ (API & DB), js/ (unit test Node.js) và ui/ (Playwright Python). Xem tests/README.md.
+- realtime/: dịch vụ Node.js WebSocket cập nhật ảnh sản phẩm theo thời gian thực.
+- storage/: nơi lưu email gửi đi ở chế độ local và các bản sao lưu database.
+- images/: ảnh sản phẩm hiện có (giữ phẳng để khớp với đường dẫn trong database hiện tại và tools/cleanup.php).
+
+Lưu ý thanh toán legacy (VNPay)
+Các tệp VNPay (api/payments/vnpay.php, api/payments/vnpay-ipn.php, assets/js/legacy/vnpay-legacy.js, user/vnpay-return.php, tools/vnpay-check.php) được giữ nguyên vị trí để tương thích URL IPN/return cũ và bộ test. Không tự xóa khi chưa rà soát cấu hình và lịch sử đơn hàng.
 
 Cơ sở dữ liệu
 Database có 31 bảng và 2 view. Các nhóm bảng chính:
@@ -42,7 +49,7 @@ PayOS: thanh toán được xác nhận tự động qua webhook, trang thanh to
 Chỉ chạy bằng CLI từ thư mục dự án. Chưa bật lịch tự động. Trước khi dùng với cửa hàng, kiểm tra trên MySQL/MariaDB thử nghiệm (cấp quyền tạo/xóa database tạm, bật PDO MySQL, mbstring và proc_open):
 
 ```text
-C:\xampp\php\php.exe tests/payos_expiry.php
+C:\xampp\php\php.exe tests/php/payos_expiry.php
 C:\xampp\php\php.exe tools/expire-payos.php --dry-run --limit=10
 C:\xampp\php\php.exe tools/expire-payos.php --apply --limit=10
 ```
@@ -68,13 +75,14 @@ Khách theo dõi được trạng thái giao hàng và lịch sử vận chuyể
 
 Kiểm thử
 Các script PHP dưới đây tự tạo database tạm để kiểm tra rồi tự xóa sau khi chạy (cần MySQL đang bật):
-C:\xampp\php\php.exe tests/auth.php
-C:\xampp\php\php.exe tests/chat_history.php
-C:\xampp\php\php.exe tests/config_migration.php
-C:\xampp\php\php.exe tests/inventory_c09.php
-C:\xampp\php\php.exe tests/ops_security.php
+C:\xampp\php\php.exe tests/php/auth.php
+C:\xampp\php\php.exe tests/php/chat_history.php
+C:\xampp\php\php.exe tests/php/config_migration.php
+C:\xampp\php\php.exe tests/php/inventory_c09.php
+C:\xampp\php\php.exe tests/php/ops_security.php
 
-Kiểm tra gửi lại phiếu kho trên giao diện (Node.js, không cần MySQL): node --test tests/inventory_c09.test.mjs
+Kiểm tra gửi lại phiếu kho trên giao diện (Node.js, không cần MySQL): node --test tests/js/inventory_c09.test.mjs
+Chạy toàn bộ unit test JS: node --test tests/js/*.test.mjs
 
 ## Lệnh CLI và phạm vi tác động
 
