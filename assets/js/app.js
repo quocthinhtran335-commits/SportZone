@@ -1,15 +1,15 @@
 // Điểm khởi chạy Frontend SportZone: khung giao diện, định tuyến trang và gắn sự kiện.
 import { state, setRenderHook, normalizePage, $, esc, money, user, icon, title, empty, fixMedia, fit, notify, request, refresh, mutate } from './modules/api.js';
 import { auth, profile, resetPassword, runResetPassword, verifyEmail, runVerifyEmail, authClickHandlers, authFormHandlers } from './modules/auth.js';
-import { cats, home, catalog, filter, detail, updateVariant, wishlistPage, info, productClickHandlers } from './modules/products.js';
-import { cartPage, checkout, orders, cartClickHandlers, cartFormHandlers } from './modules/cart.js';
+import { cats, home, catalog, filter, detail, updateVariant, info, productClickHandlers } from './modules/products.js';
+import { cartPage, cartClickHandlers, cartFormHandlers } from './modules/cart.js';
 import { chatWidget, initChat } from './modules/chat.js';
 import { header, footer } from './modules/layout.js';
 import { uiClickHandlers, syncOffers } from './modules/ui.js';
-import { wishlistClickHandlers } from './modules/wishlist.js';
-import { orderClickHandlers, orderLockedClickHandlers, returnForm } from './modules/orders.js';
+import { wishlistPage, wishlistClickHandlers } from './modules/wishlist.js';
+import { orders, orderClickHandlers, orderLockedClickHandlers, returnForm } from './modules/orders.js';
 import { reviewForm, contactForm } from './modules/forms.js';
-import { checkoutForm } from './modules/checkout.js';
+import { checkout, checkoutForm } from './modules/checkout.js';
 import { initRealtime } from './modules/realtime.js';
 
 // Cầu nối global cho các script thanh toán classic (pages/payment.js, legacy/vnpay-legacy.js) và inline onload="fit(this)".

@@ -1,6 +1,5 @@
 // Danh mục, lọc, tìm kiếm, chi tiết sản phẩm, yêu thích (wishlist), trang chủ và các trang thông tin.
 import { state, $, esc, money, read, user, product, M, bgVar, icon, title, empty, field } from './api.js';
-import { accountMenu, requireLogin } from './auth.js';
 
 export const cats = [
   ['running-shoes', 'Giày chạy bộ', 'Mỗi bước tiến xa', 'images/running-white-01.jpg'],
@@ -378,41 +377,6 @@ export function updateVariant() {
   }
   form.querySelectorAll('button[name="intent"]').forEach(b => { b.disabled = !available; });
   return available;
-}
-
-const wishedProducts = () => read('wishlist', []).map(product).filter(Boolean);
-const noWishes = () => empty('Chưa có sản phẩm yêu thích', 'Bấm ♥ trên sản phẩm để lưu lại.', 'products.html', 'Khám phá sản phẩm');
-
-export function wishlistPage() {
-  if (!user()) return title('Sản phẩm yêu thích') + requireLogin();
-  const items = wishedProducts();
-  return title('Sản phẩm yêu thích', 'Những món bạn đã lưu để quay lại sau.') + `<div class="account-layout">${accountMenu()}<div id="wishlist-items">${items.length ? `<div class="product-grid">${items.map(card).join('')}</div>` : noWishes()}</div></div>`;
-}
-
-export function updateWishlistPage() {
-  const container = $('#wishlist-items');
-  if (!container) return;
-  const items = wishedProducts();
-  const grid = container.querySelector('.product-grid');
-  if (!grid) {
-    if (items.length) container.innerHTML = `<div class="product-grid">${items.map(card).join('')}</div>`;
-    return;
-  }
-  const active = document.activeElement;
-  const hadFocus = grid.contains(active);
-  if (!items.length) container.innerHTML = noWishes();
-  else {
-    const remaining = new Set(items.map(p => p.id));
-    const present = new Set();
-    grid.querySelectorAll('button[data-action="wishlist"]').forEach(button => {
-      const id = button.dataset.product;
-      if (!remaining.has(id)) button.closest('.product').remove();
-      else present.add(id);
-    });
-    const added = items.filter(p => !present.has(p.id));
-    if (added.length) grid.insertAdjacentHTML('afterbegin', added.map(card).join(''));
-  }
-  if (hadFocus && !active.isConnected) container.querySelector('button[data-action="wishlist"]:not([aria-disabled]), .empty a')?.focus({ preventScroll: true });
 }
 
 export function info() {

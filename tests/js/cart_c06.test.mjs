@@ -178,7 +178,8 @@ globalThis.fetch = async (url, opts) => {
 };
 
 const { state, setRenderHook, acceptState, refresh } = await import('../../assets/js/modules/api.js');
-const { cartPage, checkout, updateSummary, cartClickHandlers, cartFormHandlers } = await import('../../assets/js/modules/cart.js');
+const { cartPage, updateSummary, cartClickHandlers, cartFormHandlers } = await import('../../assets/js/modules/cart.js');
+const { checkout } = await import('../../assets/js/modules/checkout.js');
 
 function apiOk(data) {
   return {

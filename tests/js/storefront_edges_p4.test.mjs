@@ -5,7 +5,8 @@ globalThis.location = { href: '', search: '?id=p4-product', pathname: '/user/pro
 globalThis.window = {};
 globalThis.document = { querySelectorAll: () => [] };
 const { state } = await import('../../assets/js/modules/api.js');
-const { cartFormHandlers, orders } = await import('../../assets/js/modules/cart.js');
+const { cartFormHandlers } = await import('../../assets/js/modules/cart.js');
+const { orders } = await import('../../assets/js/modules/orders.js');
 
 test('Add/Buy Now submits the exact checked variant and refuses a stale ID', async t => {
   const p = { id: 'p4-product', variants: [{ variantId: 9, size: '42' }, { variantId: 11, size: '42' }] };
