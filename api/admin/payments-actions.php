@@ -16,7 +16,10 @@ function a_pay_confirm(array $d, array $admin): array {
         $pays = lock_payments((int)$o['order_id']);
         $p = null; foreach ($pays as $x) if ((int)$x['payment_id'] === $pid) $p = $x;
         if (!$p) fail('Không tìm thấy thanh toán.', 404);
-        if (strpos($p['request_key'],'payos-') === 0) fail('PayOS được xác nhận tự động qua webhook.', 409);
+        $qr = one('SELECT provider FROM QR_Payments WHERE payment_id=? FOR UPDATE', [$pid]);
+        if (strpos((string)$p['request_key'], 'payos-') === 0 || ($qr['provider'] ?? '') === 'PAYOS') {
+            fail('PayOS được xác nhận tự động qua webhook.', 409);
+        }
         if ($p['payment_method'] === 'VN_PAY') fail('Giao dịch VNPAY được xác nhận tự động qua IPN.', 409);
         foreach ($pays as $x) if ($x['payment_status'] === 'SUCCESS') fail($x['payment_id'] == $pid ? 'Khoản thanh toán này đã được xác nhận trước đó.' : 'Đơn đã có một khoản thu thành công.', 409);
         $active = order_is_active($o['order_status']); $isCod = $p['payment_method'] === 'COD';
@@ -63,8 +66,8 @@ function a_pay_reject(array $d, array $admin): array {
         $pays = lock_payments((int)$o['order_id']);
         $p = null; foreach ($pays as $x) if ((int)$x['payment_id'] === $pid) $p = $x;
         if (!$p || $p['payment_status'] !== 'PENDING') fail('Chỉ từ chối được thanh toán đang chờ xác nhận.');
-        if (strpos($p['request_key'],'payos-') === 0) {
-            $qr = one('SELECT provider, payment_link_id FROM QR_Payments WHERE payment_id=?', [$pid]);
+        $qr = one('SELECT provider,payment_link_id FROM QR_Payments WHERE payment_id=? FOR UPDATE', [$pid]);
+        if (strpos((string)$p['request_key'], 'payos-') === 0 || ($qr['provider'] ?? '') === 'PAYOS') {
             $flagged = $qr && $qr['provider'] === 'PAYOS' && !$qr['payment_link_id']
                 && is_string($p['failure_reason'] ?? null) && strpos($p['failure_reason'], 'PayOS cần đối soát:') === 0;
             if (!$flagged) fail('PayOS được xác nhận tự động qua webhook.', 409);
@@ -98,7 +101,7 @@ function a_payos_reconcile(array $d, array $admin): array {
     if (!$q || $q['provider'] !== 'PAYOS') fail('Thanh toán này không sử dụng PayOS.', 409);
     if ($p['payment_status'] !== 'PENDING') fail('Chỉ đối soát được thanh toán đang chờ xác nhận.', 409);
     if (!order_is_active($o['order_status'])) fail('Không thể đối soát thanh toán trên đơn đã đóng.', 409);
-    if (!empty($q['payment_link_id'])) fail('Liên kết PayOS đã tồn tại và sẵn sàng nhận webhook.', 409);
+    if (!empty($q['payment_link_id']) && !payos_needs_reconciliation($p)) fail('Liên kết PayOS đã tồn tại và sẵn sàng nhận webhook.', 409);
 
     if (session_status() === PHP_SESSION_ACTIVE) {
         session_write_close();
@@ -119,7 +122,7 @@ function a_payos_reconcile(array $d, array $admin): array {
         if (!$q || $q['provider'] !== 'PAYOS') fail('Thanh toán này không sử dụng PayOS.', 409);
         if ($p['payment_status'] !== 'PENDING') fail('Chỉ đối soát được thanh toán đang chờ xác nhận.', 409);
         if (!order_is_active($o['order_status'])) fail('Không thể đối soát thanh toán trên đơn đã đóng.', 409);
-        if (!empty($q['payment_link_id'])) fail('Liên kết PayOS đã tồn tại và sẵn sàng nhận webhook.', 409);
+        if (!empty($q['payment_link_id']) && !payos_needs_reconciliation($p)) fail('Liên kết PayOS đã tồn tại và sẵn sàng nhận webhook.', 409);
 
         $err = payos_apply_lookup_in_tx($o, $p, $q, $fetched);
         audit_log(

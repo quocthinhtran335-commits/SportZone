@@ -225,15 +225,72 @@ def stable_auth_and_dialog_ownership(browser):
         p.evaluate('() => { checkAuth(); }')
         respond(p, 'auth_test', status=status, code=code, error=error)
         assert p.evaluate('latestCode') == code
-    assert p.evaluate('authLost') == [['Phiên này không có quyền', 403]]
+    assert p.evaluate('authLost') == [['Replaced', 401], ['Phiên này không có quyền', 403]]
     assert not errors, errors
     p.close()
     print('PASS: stable auth codes and stale submit cannot close the active dialog')
 
 
+def revoked_session_clears_panel(browser):
+    for staff in (False, True):
+        p, errors = page_for(browser, 'orders', staff=staff)
+        respond(p, 'orders', listing([row('orders', 0)]))
+        # Observe the DOM when navigation is requested, while leaving the
+        # backend and all records synthetic.
+        cleared = []
+        def check_then_show_login(route):
+            route.fulfill(status=204)
+            cleared.append(True)
+        p.route('**/admin/admin-login.html?*', check_then_show_login)
+        p.evaluate("""async () => {
+          const {api, drawer, html} = await import('/assets/panel/shared/core.js');
+          drawer.open('Private synthetic detail', html`<p>Should disappear</p>`, () => {});
+          window.checkAuth = () => api.get('auth_test').catch(() => {});
+        }""")
+        expect(p.locator('#drawer')).to_be_visible()
+        p.evaluate('() => { checkAuth(); }')
+        respond(p, 'auth_test', status=401, code='SESSION_REPLACED')
+        expect(p.locator('#shell')).to_be_hidden()
+        expect(p.locator('#drawer')).to_be_hidden()
+        expect(p.locator('#drawer')).to_have_text('')
+        expect(p.locator('#main')).to_have_text('')
+        expect(p.locator('#gate')).to_be_visible()
+        assert cleared and not errors, errors
+        p.close()
+    print('PASS: server session replacement clears panel and open drawer for ADMIN and STAFF')
+
+
+def stale_login_token_recovers(browser):
+    p = browser.new_page()
+    calls = []
+    def login_route(route):
+        url = urlsplit(route.request.url)
+        if url.path == '/api/admin.php':
+            calls.append('me')
+            return route.fulfill(json={'ok': True, 'data': {'user': None,
+                'csrf': 'first-fixture' if calls.count('me') == 1 else 'second-fixture'}})
+        if url.path == '/api/index.php':
+            calls.append(route.request.headers.get('x-csrf-token'))
+            data = {'ok': False, 'code': 'CSRF_INVALID'} if calls[-1] == 'first-fixture' else {'ok': False, 'error': 'Test credentials rejected'}
+            return route.fulfill(json=data, status=403 if data.get('code') else 401)
+        serve(route)
+    p.route('**/*', login_route)
+    p.goto(BASE + '/admin/admin-login.html', wait_until='networkidle')
+    p.locator('input[name=email]').fill('user@fixture.test')
+    p.locator('input[name=password]').fill('fixture')
+    p.locator('#submit').click()
+    expect(p.locator('#err')).to_contain_text('bấm Đăng nhập lại')
+    assert calls == ['me', 'first-fixture', 'me'], calls
+    p.locator('#submit').click()
+    expect(p.locator('#err')).to_contain_text('Test credentials rejected')
+    assert calls == ['me', 'first-fixture', 'me', 'second-fixture'], calls
+    p.close()
+    print('PASS: stale login CSRF refreshes once and second human submit sends new token')
+
+
 if __name__ == '__main__':
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv('CHROMIUM_PATH'))
-        for suite in (staff_lists, order_drawers, inventory_history, product_dialog, coupon_dialog_and_list, stable_auth_and_dialog_ownership):
+        for suite in (staff_lists, order_drawers, inventory_history, product_dialog, coupon_dialog_and_list, stable_auth_and_dialog_ownership, revoked_session_clears_panel, stale_login_token_recovers):
             suite(browser)
         browser.close()

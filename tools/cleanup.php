@@ -24,6 +24,21 @@ function cleanup_auth_tokens(bool $apply = false): int {
     return query("DELETE FROM Auth_Tokens WHERE $where")->rowCount();
 }
 
+function cleanup_expired_user_sessions(bool $apply = false): int {
+    $expiry = session_expiry_sql('u.role', 'User_Sessions.created_at', 'User_Sessions.last_seen_at');
+    $where = "EXISTS (SELECT 1 FROM Users u WHERE u.user_id=User_Sessions.user_id AND $expiry)";
+    if (!$apply) {
+        return (int)one("SELECT COUNT(*) AS n FROM User_Sessions WHERE $where")['n'];
+    }
+
+    $total = 0;
+    do {
+        $deleted = query("DELETE FROM User_Sessions WHERE $where ORDER BY user_id ASC LIMIT 500")->rowCount();
+        $total += $deleted;
+    } while ($deleted === 500);
+    return $total;
+}
+
 function cleanup_chats(bool $apply = false, array $retention = []): int {
     $guestDays = max(0, (int)($retention['guest_days'] ?? $retention['guestDays'] ?? $retention['guest'] ?? 30));
     $closedDays = max(0, (int)($retention['closed_days'] ?? $retention['closedDays'] ?? $retention['closed'] ?? 30));
@@ -74,6 +89,20 @@ function cleanup_normalize_image_name(string $url): ?string {
     return PHP_OS_FAMILY === 'Windows' ? strtolower($name) : $name;
 }
 
+// Static category covers in assets/js/modules/products.js have no DB row.
+function cleanup_static_category_covers(): array {
+    return [
+        'running-white-01.jpg',
+        'basketball-nike-ja9746-400.png',
+        'football-nike-vapor-16.png',
+        'volleyball-white-01.jpg',
+        'badminton-racket-01.png',
+        'running-apparel-white-01.jpg',
+        'volleyball-clothing-01.jpg',
+        'football-clothing-01.jpg',
+    ];
+}
+
 function cleanup_orphan_images(bool $apply = false, int $minAgeHours = 24, bool $allImages = false, ?string $imagesDir = null): array {
     $dir = $imagesDir ?? (__DIR__ . '/../images');
     $realDir = realpath($dir);
@@ -82,6 +111,9 @@ function cleanup_orphan_images(bool $apply = false, int $minAgeHours = 24, bool 
     }
 
     $referenced = [];
+    foreach (cleanup_static_category_covers() as $cover) {
+        $referenced[cleanup_normalize_image_name($cover)] = true;
+    }
     $rows = query('SELECT image_url AS url FROM Product_Images UNION ALL SELECT logo_url AS url FROM Brands WHERE logo_url IS NOT NULL')->fetchAll();
     foreach ($rows as $row) {
         $name = cleanup_normalize_image_name((string)($row['url'] ?? ''));
@@ -159,6 +191,9 @@ function cleanup_mail_logs(bool $apply = false, int $maxDays = 7, ?string $mailD
     $count = 0;
 
     foreach (glob($realDir . DIRECTORY_SEPARATOR . '*.eml') ?: [] as $file) {
+        if (is_link($file)) {
+            continue;
+        }
         $realFile = realpath($file);
         if ($realFile === false || !is_file($realFile) || strpos($realFile, $prefix) !== 0) {
             continue;
@@ -170,7 +205,8 @@ function cleanup_mail_logs(bool $apply = false, int $maxDays = 7, ?string $mailD
             }
         }
         if ($apply) {
-            if (@unlink($realFile)) {
+            // Delete the scanned entry, never the target of a substituted link.
+            if (!is_link($file) && @unlink($file)) {
                 $count++;
             }
         } else {
@@ -193,6 +229,7 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
         'rate_limits' => false,
         'tokens' => false,
         'chats' => false,
+        'sessions' => false,
         'images' => false,
         'mail_logs' => false,
     ];
@@ -210,6 +247,8 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
             $targets['tokens'] = true;
         } elseif ($arg === '--chats') {
             $targets['chats'] = true;
+        } elseif ($arg === '--sessions') {
+            $targets['sessions'] = true;
         } elseif ($arg === '--images') {
             $targets['images'] = true;
         } elseif ($arg === '--mail-logs') {
@@ -226,7 +265,7 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
             }
             $imageAgeHours = (int)$val;
         } elseif ($arg === '--help' || $arg === '-h') {
-            echo "Usage: php tools/cleanup.php [--dry-run|--apply] [--all] [--rate-limits] [--tokens] [--chats] [--images] [--mail-logs] [--image-age-hours=24] [--all-images --confirm-all-images]\n";
+            echo "Usage: php tools/cleanup.php [--dry-run|--apply] [--all] [--rate-limits] [--tokens] [--chats] [--sessions] [--images] [--mail-logs] [--image-age-hours=24] [--all-images --confirm-all-images]\n";
             exit(0);
         } else {
             fwrite(STDERR, "Unknown option: $arg\n");
@@ -264,6 +303,10 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
         if ($targets['tokens']) {
             $n = cleanup_auth_tokens($apply);
             echo ($apply ? "Deleted" : "Would delete") . " Auth_Tokens: $n\n";
+        }
+        if ($targets['sessions']) {
+            $n = cleanup_expired_user_sessions($apply);
+            echo ($apply ? "Deleted" : "Would delete") . " expired User_Sessions: $n\n";
         }
         if ($targets['chats']) {
             $retention = is_array($config['chat_retention'] ?? null) ? $config['chat_retention'] : [];

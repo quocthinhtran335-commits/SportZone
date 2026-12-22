@@ -45,13 +45,17 @@ function auth_signup(string $email, string $pw, string $name): array {
     return ['id' => $id, 'email' => $email, 'sent' => $sent, 'duplicate' => false];
 }
 
-function auth_issue_token(int $userId): string {
-    // Mỗi lần gửi lại chỉ giữ hiệu lực cho token mới nhất.
-    query("UPDATE Auth_Tokens SET revoked_at=UTC_TIMESTAMP() WHERE user_id=? AND purpose='VERIFY_EMAIL' AND used_at IS NULL AND revoked_at IS NULL", [$userId]);
-    $raw = bin2hex(random_bytes(32));
-    query("INSERT INTO Auth_Tokens (user_id,purpose,token_hash,expires_at) VALUES (?,'VERIFY_EMAIL',?,DATE_ADD(UTC_TIMESTAMP(), INTERVAL " . AUTH_VERIFY_TTL_HOURS . " HOUR))",
-        [$userId, hash('sha256', $raw)]);
-    return $raw;
+function auth_issue_token(int $userId, bool $onlyUnverified = false): ?string {
+    return transaction(function () use ($userId, $onlyUnverified) {
+        // Serialize with verification/reset consumption and admin auth revocation.
+        $u = one('SELECT status,email_verified_at FROM Users WHERE user_id=? FOR UPDATE', [$userId]);
+        if (!$u || $u['status'] !== 'ACTIVE' || ($onlyUnverified && $u['email_verified_at'] !== null)) return null;
+        revoke_email_verification_tokens($userId);
+        $raw = bin2hex(random_bytes(32));
+        query("INSERT INTO Auth_Tokens (user_id,purpose,token_hash,expires_at) VALUES (?,'VERIFY_EMAIL',?,DATE_ADD(UTC_TIMESTAMP(), INTERVAL " . AUTH_VERIFY_TTL_HOURS . " HOUR))",
+            [$userId, hash('sha256', $raw)]);
+        return $raw;
+    });
 }
 
 function auth_verify_link(string $raw): string {
@@ -60,7 +64,8 @@ function auth_verify_link(string $raw): string {
 }
 
 function auth_send_verification(int $userId, string $email, string $name): bool {
-    $raw = auth_issue_token($userId);
+    $raw = auth_issue_token($userId, true);
+    if ($raw === null) return false;
     [$subject, $html, $text] = auth_verification_mail($name, auth_verify_link($raw));
     return auth_deliver_mail($email, $subject, $html, $text);
 }
@@ -69,7 +74,11 @@ function auth_verify_email(string $raw): array {
     $raw = strtolower(trim($raw));
     if (!preg_match('/^[a-f0-9]{64}$/D', $raw)) fail('Liên kết xác thực không hợp lệ.', 400, 'TOKEN_INVALID');
     return transaction(function () use ($raw) {
-        $t = one("SELECT * FROM Auth_Tokens WHERE token_hash=? AND purpose='VERIFY_EMAIL' FOR UPDATE", [hash('sha256', $raw)]);
+        $hash = hash('sha256', $raw);
+        // Take the user lock before any token row lock, as in issuance.
+        $owner = one("SELECT user_id FROM Auth_Tokens WHERE token_hash=? AND purpose='VERIFY_EMAIL'", [$hash]);
+        if ($owner) lock_user((int)$owner['user_id']);
+        $t = $owner ? one("SELECT * FROM Auth_Tokens WHERE token_hash=? AND purpose='VERIFY_EMAIL' FOR UPDATE", [$hash]) : null;
         if (!$t) fail('Liên kết xác thực không hợp lệ.', 400, 'TOKEN_INVALID');
         if ($t['used_at'] !== null) fail('Liên kết này đã được sử dụng. Bạn có thể đăng nhập ngay.', 409, 'TOKEN_USED');
         if ($t['revoked_at'] !== null) fail('Liên kết đã bị thay thế bởi email mới hơn. Hãy dùng liên kết trong email gần nhất.', 409, 'TOKEN_REVOKED');
@@ -176,12 +185,16 @@ function auth_reset_link(string $raw): string {
     return rtrim((string)$config['app_url'], '/') . '/user/reset-password.html?token=' . rawurlencode($raw);
 }
 
-function auth_issue_reset_token(int $userId): string {
-    query("UPDATE Auth_Tokens SET revoked_at=UTC_TIMESTAMP() WHERE user_id=? AND purpose='RESET_PASSWORD' AND used_at IS NULL AND revoked_at IS NULL", [$userId]);
-    $raw = bin2hex(random_bytes(32));
-    query("INSERT INTO Auth_Tokens (user_id,purpose,token_hash,expires_at) VALUES (?,'RESET_PASSWORD',?,DATE_ADD(UTC_TIMESTAMP(), INTERVAL " . AUTH_RESET_TTL_MINUTES . " MINUTE))",
-        [$userId, hash('sha256', $raw)]);
-    return $raw;
+function auth_issue_reset_token(int $userId): ?string {
+    return transaction(function () use ($userId) {
+        $u = one('SELECT status FROM Users WHERE user_id=? FOR UPDATE', [$userId]);
+        if (!$u || $u['status'] !== 'ACTIVE') return null;
+        revoke_password_reset_tokens($userId);
+        $raw = bin2hex(random_bytes(32));
+        query("INSERT INTO Auth_Tokens (user_id,purpose,token_hash,expires_at) VALUES (?,'RESET_PASSWORD',?,DATE_ADD(UTC_TIMESTAMP(), INTERVAL " . AUTH_RESET_TTL_MINUTES . " MINUTE))",
+            [$userId, hash('sha256', $raw)]);
+        return $raw;
+    });
 }
 
 function auth_reset_mail(string $name, string $link): array {
@@ -209,6 +222,7 @@ function auth_request_password_reset(string $email): bool {
     if (!$u || $u['status'] !== 'ACTIVE') return false;
     try {
         $raw = auth_issue_reset_token((int)$u['user_id']);
+        if ($raw === null) return false;
         [$subject, $html, $text] = auth_reset_mail($u['full_name'], auth_reset_link($raw));
         return auth_deliver_mail($u['email'], $subject, $html, $text);
     } catch (Throwable $e) {
@@ -221,7 +235,11 @@ function auth_reset_password(string $raw, string $password): array {
     $raw = strtolower(trim($raw));
     if (!preg_match('/^[a-f0-9]{64}$/D', $raw)) fail('Liên kết đặt lại mật khẩu không hợp lệ.', 400, 'TOKEN_INVALID');
     return transaction(function () use ($raw, $password) {
-        $t = one("SELECT * FROM Auth_Tokens WHERE token_hash=? AND purpose='RESET_PASSWORD' FOR UPDATE", [hash('sha256', $raw)]);
+        $hash = hash('sha256', $raw);
+        // Take the user lock before any token row lock, as in issuance.
+        $owner = one("SELECT user_id FROM Auth_Tokens WHERE token_hash=? AND purpose='RESET_PASSWORD'", [$hash]);
+        if ($owner) lock_user((int)$owner['user_id']);
+        $t = $owner ? one("SELECT * FROM Auth_Tokens WHERE token_hash=? AND purpose='RESET_PASSWORD' FOR UPDATE", [$hash]) : null;
         if (!$t) fail('Liên kết đặt lại mật khẩu không hợp lệ.', 400, 'TOKEN_INVALID');
         if ($t['used_at'] !== null) fail('Liên kết này đã được sử dụng. Hãy yêu cầu liên kết mới.', 409, 'TOKEN_USED');
         if ($t['revoked_at'] !== null) fail('Liên kết đã bị thay thế bởi yêu cầu mới. Hãy dùng email gần nhất.', 409, 'TOKEN_REVOKED');
@@ -229,7 +247,7 @@ function auth_reset_password(string $raw, string $password): array {
         $u = one('SELECT user_id,email,full_name,status FROM Users WHERE user_id=? FOR UPDATE', [$t['user_id']]);
         if (!$u || $u['status'] !== 'ACTIVE') fail('Tài khoản không thể đặt lại mật khẩu.', 403, 'USER_BANNED');
         query('UPDATE Users SET password_hash=?, email_verified_at=COALESCE(email_verified_at, UTC_TIMESTAMP()) WHERE user_id=?', [password_hash($password, PASSWORD_DEFAULT), $u['user_id']]);
-        query("UPDATE Auth_Tokens SET revoked_at=UTC_TIMESTAMP() WHERE user_id=? AND purpose='VERIFY_EMAIL' AND used_at IS NULL AND revoked_at IS NULL", [$u['user_id']]);
+        revoke_email_verification_tokens((int)$u['user_id']);
         query('UPDATE Auth_Tokens SET used_at=UTC_TIMESTAMP() WHERE token_id=?', [$t['token_id']]);
         user_revoke_auth_state((int)$u['user_id'], (int)$t['token_id']);
         return ['email' => $u['email']];

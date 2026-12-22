@@ -76,12 +76,18 @@ function a_order_cancel(array $d, array $admin): array {
     $code = str_in($d, 'code', 40, 1, 'Mã đơn');
     $reason = str_in($d, 'reason', 400, 3, 'Lý do hủy');
     $method = enum_in($d + ['refundMethod' => 'BANK_TRANSFER'], 'refundMethod', ['ORIGINAL_PAYMENT', 'BANK_TRANSFER', 'CASH'], 'Hình thức hoàn tiền');
-    tx(function () use ($code, $reason, $method, $admin) {
+    $cancelLinks = tx(function () use ($code, $reason, $method, $admin) {
         $o = lock_order($code); $pays = lock_payments((int)$o['order_id']);
         $ship = one('SELECT * FROM Shipments WHERE order_id=? FOR UPDATE', [$o['order_id']]);
         if (!in_array($o['order_status'], ['PENDING', 'PROCESSING'], true)) fail('Chỉ hủy đơn trước khi bàn giao vận chuyển. Đơn đang giao: dùng "Giao thất bại → Hoàn về kho".');
         if ($ship && !in_array($ship['shipping_status'], ['PENDING', 'CANCELLED'], true)) fail('Vận đơn đã được bàn giao. Hãy cập nhật vận chuyển.');
         if ($ship && $ship['shipping_status'] === 'PENDING') query("UPDATE Shipments SET shipping_status='CANCELLED' WHERE shipment_id=?", [$ship['shipment_id']]);
+        $cancelLinks = [];
+        foreach ($pays as $p) {
+            if ($p['payment_status'] !== 'PENDING' || $p['payment_method'] !== 'BANK_TRANSFER') continue;
+            $qr = one("SELECT payment_id,provider,payment_link_id,provider_order_code FROM QR_Payments WHERE payment_id=? AND provider='PAYOS' FOR UPDATE", [$p['payment_id']]);
+            if ($qr) $cancelLinks[] = $qr;
+        }
         cancel_in_tx($o, $pays, $reason, $method, $admin, 'Quản trị viên hủy đơn: ' . $reason . '.');
         audit_log($admin, 'order_cancel', 'order', $code, 'Hủy đơn ' . $code . ': ' . $reason, [
             'order_id' => (int)$o['order_id'],
@@ -90,7 +96,13 @@ function a_order_cancel(array $d, array $admin): array {
             'reason' => $reason,
             'refund_method' => $method,
         ]);
+        return $cancelLinks;
     });
+    if ($cancelLinks) {
+        if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+        require_once __DIR__ . '/../payments/qr-payment.php';
+        foreach ($cancelLinks as $qr) payos_cancel_link_best_effort($qr);
+    }
     return order_detail($code, $admin);
 }
 

@@ -41,8 +41,12 @@ def serve(route):
         return route.abort()
     if url.path == '/api/admin.php':
         action = parse_qs(url.query)['action'][0]
+        if action == 'export':
+            assert route.request.method == 'POST'
+            assert route.request.headers.get('x-csrf-token') == 'test-admin'
+            return route.fulfill(content_type='text/csv', body='fixture\n')
         data = {
-            'me': {'isAdmin': True, 'user': {'id': 9, 'name': 'Kiểm thử', 'role': 'ADMIN'}},
+            'me': {'csrf': 'test-admin', 'isAdmin': True, 'user': {'id': 9, 'name': 'Kiểm thử', 'role': 'ADMIN'}},
             'badges': {}, 'meta': {'categories': [], 'brands': []},
             'reconcile': {'summary': {'methods': []}, 'counts': {}, 'checks': {}},
             'returns': {'rows': []}, 'chats': {'rows': [{'session_id': i} for i in (1, 2)]},
@@ -106,7 +110,7 @@ def check_latest(p, view):
     assert body.get_attribute('aria-busy') != 'true'
     if view == 'revenue':
         assert p.locator('[data-preset="90"][aria-pressed="true"]').count()
-        assert 'from=2026-09-19' in p.locator('#rv-csv').get_attribute('href')
+        assert p.locator('#rv-csv').is_enabled()
     elif view in ('orders', 'shipping'):
         assert body.locator('button[data-open="fixture-2"]').count()
         attr, selected = CASES[view][2], CASES[view][4]
@@ -149,7 +153,7 @@ def run(browser, view):
     choose(p, view, True)
     respond(p, view, {key: old}, 1, error=True)
     assert p.locator(selector).get_attribute('aria-busy') == 'true'
-    assert not p.locator('#main a[download][href], #main [role=alert]').count()
+    assert not p.locator('#main button[id*=-csv]:enabled, #main [role=alert]').count()
     respond(p, view, {key: new}, 2)
     check_latest(p, view)
     if view in PAGED:
@@ -174,20 +178,23 @@ def run(browser, view):
         end.fill('2026-09-30')
         respond(p, view, {'from': '2026-10-01'}, 1)
         assert p.locator('#main [role=alert]').count()
-        assert not p.locator('#main a[download][href]').count()
+        assert not p.locator('#main button[id*=-csv]:enabled').count()
         end.fill('2026-10-31')
         respond(p, view, {'to': '2026-10-31'}, 1, error=True)
-        assert not p.locator('#main a[download][href]').count()
+        assert not p.locator('#main button[id*=-csv]:enabled').count()
         end.fill('2026-11-30')
         start.fill('2026-11-01')
-        assert not p.locator('#main a[download][href]').count()
+        assert not p.locator('#main button[id*=-csv]:enabled').count()
         respond(p, view, {'from': '2026-11-01', 'to': '2026-11-30'}, 2, index=1)
         respond(p, view, {'from': '2026-10-01'}, 1)
         types = ['orders', 'payments'] if view == 'orders' else ['orders']
-        links = p.locator('#main a[download][href]').all()
+        links = p.locator('#main button[id*=-csv]:enabled').all()
         assert len(links) == len(types)
         for link, kind in zip(links, types):
-            assert parse_qs(urlsplit(link.get_attribute('href')).query) == {
+            with p.expect_request(lambda req: 'action=export' in req.url) as sent:
+                with p.expect_download():
+                    link.click()
+            assert parse_qs(urlsplit(sent.value.url).query) == {
                 'action': ['export'], 'type': [kind], 'from': ['2026-11-01'], 'to': ['2026-11-30']}
     choose(p, view, False)
     p.locator('#nav [data-route="reconcile"]').click()

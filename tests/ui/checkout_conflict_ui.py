@@ -14,7 +14,7 @@ DRAFT = {'name': 'Khách kiểm thử', 'phone': '0900000002', 'address': '123 �
 
 def state(size, total, *, vietqr=True, bank=True, empty=False):
     return {
-        'csrf': 'test', 'user': {'id': 1, 'name': 'Test', 'role': 'CUSTOMER'},
+        'csrf': 'test', 'checkoutDraftScope': 'synthetic-opaque-checkout-scope', 'user': {'id': 1, 'name': 'Test', 'role': 'CUSTOMER'},
         'products': [], 'categories': [], 'coupon': '', 'cartFingerprint': f'fp-{size}',
         'cart': [] if empty else [{'variantId': size, 'qty': 1, 'name': 'Giày', 'size': str(size), 'price': total}],
         'totals': {'sub': total, 'discount': 0, 'shipping': 0, 'total': total},

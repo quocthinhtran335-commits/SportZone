@@ -1,5 +1,5 @@
 // Điểm khởi chạy Frontend SportZone: khung giao diện, định tuyến trang và gắn sự kiện.
-import { state, setRenderHook, normalizePage, $, esc, money, user, icon, title, empty, fixMedia, fit, notify, request, refresh, mutate } from './modules/api.js';
+import { state, setRenderHook, normalizePage, $, esc, money, user, icon, title, empty, fixMedia, fit, notify, request, refresh, mutate, safePaymentUrl } from './modules/api.js';
 import { auth, profile, resetPassword, runResetPassword, verifyEmail, runVerifyEmail, authClickHandlers, authFormHandlers } from './modules/auth.js';
 import { cats, home, catalog, filter, detail, updateVariant, info, productClickHandlers } from './modules/products.js';
 import { cartPage, cartClickHandlers, cartFormHandlers } from './modules/cart.js';
@@ -14,7 +14,7 @@ import { initRealtime } from './modules/realtime.js';
 
 // Cầu nối global cho các script thanh toán classic (pages/payment.js, legacy/vnpay-legacy.js) và inline onload="fit(this)".
 Object.assign(window, {
-  $, esc, money, icon, title, empty, fit, user, request, mutate, notify,
+  $, esc, money, icon, title, empty, fit, user, request, mutate, notify, safePaymentUrl,
   params: state.params,
   stateData: state.data,
 });

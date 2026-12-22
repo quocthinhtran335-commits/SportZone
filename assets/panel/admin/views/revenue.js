@@ -1,6 +1,6 @@
 // Chức năng 18 — Thống kê doanh thu. Số liệu tính theo giờ Việt Nam; "thực thu" = tiền đã thu − tiền đã hoàn.
 import { html, mount, $, money, num, vnToday, tabs, table, METHOD_LABEL, ORDER_LABEL, debounce, field, select } from '../../shared/core.js';
-import { loadRegion, exportLink } from '../../shared/load-region.js';
+import { loadRegion, exportButton } from '../../shared/load-region.js';
 import { revenueChart, hbars } from '../../shared/charts.js';
 
 const PRESETS = [
@@ -26,16 +26,16 @@ export default {
         ${field('Từ ngày', 'from', { type: 'date', value: st.from, attrs: `max="${vnToday()}"` })}
         ${field('Đến ngày', 'to', { type: 'date', value: st.to, attrs: `max="${vnToday()}"` })}
         ${select('Nhóm theo', 'group', [['', 'Tự động'], ['day', 'Ngày'], ['month', 'Tháng']], st.group)}
-        <a class="btn" id="rv-csv" role="link" aria-disabled="true" download>Xuất đơn hàng (CSV)</a>
+        <button type="button" class="btn" id="rv-csv" aria-disabled="true" disabled>Xuất đơn hàng (CSV)</button>
         <span class="muted small">Mỗi lần xuất CSV tối đa 366 ngày.</span>
       </div></div>`);
     }
     const fetchStats = loadRegion(body, 'stats', (data, range) => {
       draw(data);
-      exportLink($('#rv-csv', top), 'orders', range);
+      exportButton($('#rv-csv', top), 'orders', range);
     }, ({ from, to }) => {
       ro?.disconnect();
-      exportLink($('#rv-csv', top), 'orders', null);
+      exportButton($('#rv-csv', top), 'orders', null);
       if (!from || !to || from > to || to > vnToday()) return 'Khoảng ngày không hợp lệ.';
     });
     const load = () => fetchStats({ from: st.from, to: st.to, group: st.group });

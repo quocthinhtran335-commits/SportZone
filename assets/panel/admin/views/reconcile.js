@@ -1,6 +1,6 @@
 // Chức năng 16 — Xác thực và đối soát thanh toán. Chỉ hiển thị điểm bất thường; xử lý thật nằm ở ngăn chi tiết đơn.
 import { api, html, mount, $, money, num, dt, vnToday, table, field, orderBadge, payBadge, badge, METHOD_LABEL, REFUND_METHOD } from '../../shared/core.js';
-import { exportLink } from '../../shared/load-region.js';
+import { exportButton } from '../../shared/load-region.js';
 import { openOrder } from './order-detail.js';
 
 const age = h => h < 1 ? 'dưới 1 giờ' : h < 48 ? num(h) + ' giờ' : num(Math.floor(h / 24)) + ' ngày';
@@ -10,7 +10,7 @@ const payCell = o => html`${payBadge(o.payment_status)}<span class="sub">${METHO
 
 // Mỗi mục kiểm tra: tiêu đề, giải thích, tone, cột bảng.
 const SECTIONS = [
-  { k: 'payos_reconcile', tone: 'bad', title: 'Liên kết PayOS cần đối soát', why: 'Liên kết đã tồn tại hoặc mã QR đã quá hạn nhưng chưa đủ bằng chứng để xác nhận thanh toán hay hủy đơn. Kiểm tra trên cổng PayOS trước khi xử lý đơn.',
+  { k: 'payos_reconcile', tone: 'bad', title: 'Liên kết PayOS cần đối soát', why: 'Liên kết hoặc mã QR chưa đủ bằng chứng để xác nhận thanh toán hay hủy đơn, hoặc giao dịch nhận được không khớp. Kiểm tra trên cổng PayOS trước khi xử lý đơn.',
     cols: [{ h: 'Đơn hàng', cell: orderCell }, { h: 'Số tiền', cls: 'num', cell: r => html`<strong>${money(r.final_amount)}</strong>` },
       { h: 'Lý do cần đối soát', cell: r => html`<span class="clip" style="max-width:300px" title="${r.failure_reason || ''}">${r.failure_reason || '—'}</span>` },
       { h: 'Thanh toán', cell: payCell }, { h: '', cls: 'num', cell: openBtn }] },
@@ -42,7 +42,7 @@ export default {
     mount(root, html`<div class="panel"><div id="rc-filters" class="filters" style="margin-bottom:0">
       ${field('Từ ngày', 'from', { type: 'date', value: vnToday(-29), required: true, attrs: `max="${today}"` })}
       ${field('Đến ngày', 'to', { type: 'date', value: today, required: true, attrs: `max="${today}"` })}
-      <a class="btn" id="rc-csv" role="link" aria-disabled="true" download>Xuất dòng tiền theo ngày thu/hoàn (CSV)</a>
+      <button type="button" class="btn" id="rc-csv" aria-disabled="true" disabled>Xuất dòng tiền theo ngày thu/hoàn (CSV)</button>
       <p class="muted small grow" style="align-self:center">Khoảng ngày áp dụng cho phần tổng hợp và CSV dòng tiền (mỗi lần xuất tối đa 366 ngày). Các mục bất thường bên dưới luôn hiển thị toàn bộ.</p></div></div><div id="rc-body"></div>`);
     const body = $('#rc-body', root);
     const fromInput = $('input[name="from"]', root), toInput = $('input[name="to"]', root);
@@ -53,7 +53,7 @@ export default {
       body.classList.toggle('loading', busy);
       body.setAttribute('aria-busy', String(busy));
     }
-    const setExport = range => exportLink(csv, 'cashflow', range);
+    const setExport = range => exportButton(csv, 'cashflow', range);
     function showError(message) {
       mount(body, html`<div class="notice bad mt" role="alert">${message}</div>`);
     }

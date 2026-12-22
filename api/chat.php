@@ -122,12 +122,8 @@ if (!defined('SPORTZONE_CHAT_LIB_ONLY')) {
             return;
         }
         if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('Phương thức không được hỗ trợ.', 405);
-        if (!hash_equals($_SESSION['csrf'], $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '')) fail('Phiên làm việc thay đổi. Vui lòng tải lại trang.', 403);
-        if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 4096) fail('Tin nhắn quá dài.', 413);
-        $raw = file_get_contents('php://input');
-        if ($raw === false || strlen($raw) > 4096) fail('Tin nhắn quá dài.', 413);
-        $data = json_decode($raw, true, 16, JSON_THROW_ON_ERROR);
-        if (!is_array($data)) fail('Dữ liệu không hợp lệ.');
+        if (!hash_equals($_SESSION['csrf'], $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '')) fail('Phiên làm việc thay đổi. Vui lòng tải lại trang.', 403, 'CSRF_INVALID');
+        $data = read_json_body(4096);
         $result = chat_handle_post($data);
         echo json_encode(['ok'=>true,'data'=>$result], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
     } catch (Throwable $e) {
@@ -143,6 +139,6 @@ if (!defined('SPORTZONE_CHAT_LIB_ONLY')) {
             error_log('SportZone chat: '.$e->getMessage());
         }
         http_response_code($status);
-        echo json_encode(['ok'=>false,'error'=>$message], JSON_UNESCAPED_UNICODE);
+        echo json_encode(['ok'=>false,'error'=>$message,'code'=>$e instanceof ApiError ? $e->apiCode : ''], JSON_UNESCAPED_UNICODE);
     }
 }

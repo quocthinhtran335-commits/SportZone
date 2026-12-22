@@ -1,6 +1,26 @@
 <?php
 // Giỏ hàng: đọc giỏ và gộp giỏ khách vào tài khoản.
 
+const CART_MAX_LINES = 25;
+const CART_MAX_UNITS = 50;
+
+function cart_limit_message(): string {
+    return 'Giỏ hàng tối đa ' . CART_MAX_LINES . ' loại biến thể và ' . CART_MAX_UNITS . ' sản phẩm. Hãy giảm số lượng hoặc tách đơn.';
+}
+
+function cart_size(array $rows): array {
+    return [
+        'lines' => count($rows),
+        'units' => array_sum(array_map(static fn($r): int => (int)$r['quantity'], $rows)),
+    ];
+}
+
+// Cho phép giảm/xóa dữ liệu cũ quá giới hạn, nhưng không tăng thêm.
+function cart_increase_fits(array $size, int $old, int $next): bool {
+    return $next <= $old || ($size['lines'] + ($old === 0 ? 1 : 0) <= CART_MAX_LINES
+        && $size['units'] + $next - $old <= CART_MAX_UNITS);
+}
+
 function cart_variant_active(array $v): bool {
     return $v['is_active'] && $v['category_active'] && $v['status'] === 'ACTIVE';
 }
@@ -64,6 +84,7 @@ function merge_guest(array $u): void {
     $notices = transaction(function()use($u,$guestCart){
         lock_user((int)$u['user_id']);
         $notices = [];
+        $size = cart_size(query('SELECT quantity FROM Cart_Items WHERE user_id=? FOR UPDATE', [$u['user_id']])->fetchAll());
         foreach($guestCart as $id=>$qty) {
             $v=one("SELECT v.*,p.name,p.status,c.is_active AS category_active
                 FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id
@@ -76,6 +97,20 @@ function merge_guest(array $u): void {
             $old=one('SELECT quantity FROM Cart_Items WHERE user_id=? AND variant_id=? FOR UPDATE',[$u['user_id'],$id]);
             $requested=(int)($old['quantity']??0)+(int)$qty;
             $n=min(10,(int)$v['stock_quantity'],$requested);
+            $oldQty=(int)($old['quantity']??0);
+            if ($oldQty === 0 && $size['lines'] >= CART_MAX_LINES) {
+                $notices[] = "Đã bỏ qua $label vì giỏ đã đạt giới hạn số dòng.";
+                continue;
+            }
+            // Giỏ cũ quá số dòng vẫn giữ hàng hiện có nhưng không gộp thêm.
+            if ($size['lines'] > CART_MAX_LINES) $n = min($n, $oldQty);
+            $n = min($n, $oldQty + max(0, CART_MAX_UNITS - $size['units']));
+            if ($n === 0) {
+                $notices[] = "Đã bỏ qua $label vì giỏ đã đạt giới hạn số lượng.";
+                continue;
+            }
+            if ($oldQty === 0) $size['lines']++;
+            $size['units'] += $n - $oldQty;
             if ($n < $requested) $notices[] = "Chỉ có thể giữ $n sản phẩm $label trong giỏ.";
             query('INSERT INTO Cart_Items (user_id,variant_id,quantity) VALUES (?,?,?) ON DUPLICATE KEY UPDATE quantity=VALUES(quantity)',[$u['user_id'],$id,$n]);
         }
@@ -124,6 +159,14 @@ function cart_set(array $d): void {
 
         $n = $add ? (int)($old['quantity'] ?? 0) + $qty : $qty;
         if ($n > 10) fail('Mỗi size chỉ được mua tối đa 10 sản phẩm.', 409, 'CART_LIMIT');
+
+        $oldQty = (int)($old['quantity'] ?? 0);
+        if ($n > $oldQty) {
+            $rows = $u
+                ? query('SELECT quantity FROM Cart_Items WHERE user_id=? FOR UPDATE', [$u['user_id']])->fetchAll()
+                : array_map(static fn($n): array => ['quantity' => $n], array_filter($guestCart, static fn($n): bool => (int)$n > 0));
+            if (!cart_increase_fits(cart_size($rows), $oldQty, $n)) fail(cart_limit_message(), 409, 'CART_LIMIT');
+        }
 
         // Chỉ kiểm tra khả năng mua khi số lượng mới > 0. Giữ quyền xóa
         // kể cả khi size đã hết hàng/ngừng bán hoặc không còn nhóm hàng.

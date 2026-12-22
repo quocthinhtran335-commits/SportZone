@@ -37,6 +37,17 @@ function a_user(): array {
     ];
 }
 
+// Role/status mutations and password resets must serialize on the same active
+// admin set. Check the actor again after waiting for any concurrent change.
+function lock_active_admin_ids(array $admin): array {
+    $ids = array_map('intval', query("SELECT user_id FROM Users
+        WHERE role='ADMIN' AND status='ACTIVE' ORDER BY user_id FOR UPDATE")->fetchAll(PDO::FETCH_COLUMN));
+    if (!in_array((int)$admin['user_id'], $ids, true)) {
+        fail('Quyền quản trị đã thay đổi. Vui lòng đăng nhập lại.', 403, 'ADMIN_ACCESS_CHANGED');
+    }
+    return $ids;
+}
+
 function a_user_update(array $d, array $admin): array {
     $id = num_in($d, 'id', 1, 2147483647, 'Tài khoản');
     $role = isset($d['role']) ? enum_in($d, 'role', ['CUSTOMER', 'STAFF', 'ADMIN'], 'Vai trò') : null;
@@ -45,21 +56,21 @@ function a_user_update(array $d, array $admin): array {
     if ($id === (int)$admin['user_id']) fail('Bạn không thể đổi vai trò hoặc khóa chính tài khoản đang đăng nhập.', 403);
     tx(function () use ($id, $role, $status, $admin) {
         // Khóa toàn bộ quản trị viên đang hoạt động để kiểm tra "còn ít nhất một admin" an toàn khi chạy song song.
-        query("SELECT user_id FROM Users WHERE role='ADMIN' AND status='ACTIVE' ORDER BY user_id FOR UPDATE");
-        $u = one('SELECT user_id,role,status FROM Users WHERE user_id=? FOR UPDATE', [$id]);
+        $activeAdminIds = lock_active_admin_ids($admin);
+        $u = one('SELECT user_id,role,status,email_verified_at FROM Users WHERE user_id=? FOR UPDATE', [$id]);
         if (!$u) fail('Không tìm thấy tài khoản.', 404);
         $newRole = $role ?? $u['role']; $newStatus = $status ?? $u['status'];
-        if ($u['role'] === 'ADMIN' && $u['status'] === 'ACTIVE' && ($newRole !== 'ADMIN' || $newStatus !== 'ACTIVE')) {
-            $others = (int)one("SELECT COUNT(*) n FROM Users WHERE role='ADMIN' AND status='ACTIVE' AND user_id<>?", [$id])['n'];
-            if ($others < 1) fail('Phải còn ít nhất một quản trị viên đang hoạt động.', 409);
+        $roleChanged = $newRole !== $u['role'];
+        if ($roleChanged && in_array($newRole, ['STAFF', 'ADMIN'], true) && $u['email_verified_at'] === null) {
+            fail('Cần xác thực email trước khi cấp quyền nội bộ.', 409, 'EMAIL_UNVERIFIED');
+        }
+        if (in_array($id, $activeAdminIds, true) && ($newRole !== 'ADMIN' || $newStatus !== 'ACTIVE')) {
+            if (count($activeAdminIds) <= 1) fail('Phải còn ít nhất một quản trị viên đang hoạt động.', 409);
         }
         query('UPDATE Users SET role=?,status=? WHERE user_id=?', [$newRole, $newStatus, $id]);
-        // Tài khoản nội bộ do quản trị viên cấp không cần quy trình xác thực email của khách.
-        if (in_array($newRole, ['STAFF', 'ADMIN'], true)) query('UPDATE Users SET email_verified_at=COALESCE(email_verified_at,UTC_TIMESTAMP()) WHERE user_id=?', [$id]);
-        if ($newStatus === 'BANNED') {
+        if ($roleChanged || $newStatus === 'BANNED') {
             user_revoke_auth_state($id);
-        } elseif ($newRole !== $u['role']) {
-            session_revoke($id);
+            revoke_email_verification_tokens($id);
         }
         audit_log($admin, 'user_update', 'user', (string)$id, 'Cập nhật tài khoản #' . $id . ' (' . $u['role'] . '/' . $u['status'] . ' -> ' . $newRole . '/' . $newStatus . ')', [
             'user_id' => $id,
@@ -80,6 +91,7 @@ function a_user_reset_password(array $d, array $admin): array {
     $pw = '';
     for ($i = 0; $i < 12; $i++) $pw .= $alphabet[random_int(0, strlen($alphabet) - 1)];
     tx(function () use ($id, $pw, $admin) {
+        lock_active_admin_ids($admin);
         $u = one('SELECT user_id FROM Users WHERE user_id=? FOR UPDATE', [$id]);
         if (!$u) fail('Không tìm thấy tài khoản.', 404);
         query('UPDATE Users SET password_hash=? WHERE user_id=?', [password_hash($pw, PASSWORD_DEFAULT), $id]);

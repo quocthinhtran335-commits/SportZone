@@ -24,6 +24,7 @@ function request_guard_fails(int $expected, callable $fn, string $label): void {
 }
 
 $originalServer = $_SERVER;
+$originalConfig = $config;
 $input = tempnam(sys_get_temp_dir(), 'sz_request_');
 if ($input === false) throw new RuntimeException('Cannot create a temporary request body.');
 
@@ -73,7 +74,23 @@ try {
     request_guard_check(!config_is_https_request($v6), 'trusted proxy reporting HTTP does not indicate HTTPS');
     $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'https, https';
     request_guard_check(!config_is_https_request($v6), 'a proxy must report a single unambiguous scheme');
+
+    $config['trusted_proxies'] = ['192.0.2.10', '2001:db8:0:0:0:0:0:2'];
+    $_SERVER = ['REMOTE_ADDR' => '198.51.100.7', 'HTTP_X_FORWARDED_FOR' => '203.0.113.4'];
+    request_guard_check(client_ip() === '198.51.100.7', 'a direct connection uses its remote address');
+    $_SERVER = ['REMOTE_ADDR' => '192.0.2.10', 'HTTP_X_FORWARDED_FOR' => '198.51.100.7, 2001:db8::2'];
+    request_guard_check(client_ip() === '198.51.100.7', 'a configured proxy chain resolves to the client address');
+    $_SERVER['HTTP_X_FORWARDED_FOR'] = '198.51.100.8';
+    request_guard_check(client_ip() === '198.51.100.8', 'distinct normal clients behind a proxy have distinct addresses');
+    $_SERVER['HTTP_X_FORWARDED_FOR'] = 'not-an-address';
+    request_guard_check(client_ip() === '192.0.2.10', 'malformed forwarding metadata falls back to remote address');
+    $_SERVER = ['REMOTE_ADDR' => '::ffff:192.0.2.10', 'HTTP_X_FORWARDED_FOR' => '::ffff:198.51.100.8'];
+    request_guard_check(client_ip() === '198.51.100.8', 'mapped IPv4 and native IPv4 use the same canonical address');
+    $_SERVER = [];
+    request_guard_check(client_ip() === 'local', 'missing peer address is safe for CLI');
+
 } finally {
     $_SERVER = $originalServer;
+    $config = $originalConfig;
     unlink($input);
 }

@@ -6,6 +6,11 @@ const PAYMENT_MAX_VND = 2_000_000_000;
 // lâu hơn mức này. Khi thêm cửa sổ dài hơn, tăng cả hai giới hạn cùng lúc.
 const RATE_LIMIT_MAX_WINDOW_MINUTES = 60;
 const RATE_LIMIT_RETENTION_MINUTES = 120;
+// Privileged sessions have both an idle limit and an independent absolute lifetime.
+const SESSION_PRIVILEGED_IDLE_MINUTES = 30;
+const SESSION_PRIVILEGED_ABSOLUTE_MINUTES = 720;
+const SESSION_CUSTOMER_IDLE_MINUTES = 10080;
+const SESSION_CUSTOMER_ABSOLUTE_MINUTES = 43200;
 
 $config = require __DIR__ . '/config.php';
 if (PHP_SAPI !== 'cli') {
@@ -130,7 +135,25 @@ function account(bool $required=true): ?array {
     }
     return $u;
 }
-function client_ip(): string { return substr((string)($_SERVER['REMOTE_ADDR']??'local'),0,45); }
+function client_ip(): string {
+    global $config;
+    $remote = config_ip_address($_SERVER['REMOTE_ADDR'] ?? null);
+    if ($remote === null) return 'local';
+    $trusted = config_trusted_proxy_ips($config);
+    if (!isset($trusted[$remote])) return $remote;
+    $forwarded = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '';
+    if (!is_string($forwarded) || $forwarded === '' || strlen($forwarded) > 4096) return $remote;
+    $hops = explode(',', $forwarded, 33);
+    if (count($hops) > 32) return $remote;
+    // Peel only known proxy hops. Anything to the left of the client-facing hop
+    // may come from the client and must not determine its identity.
+    for ($i = count($hops) - 1; $i >= 0; $i--) {
+        $ip = config_ip_address(trim($hops[$i], " \t"));
+        if ($ip === null) return $remote;
+        if (!isset($trusted[$ip])) return $ip;
+    }
+    return $remote;
+}
 // Một tài khoản chỉ có đúng một phiên: khoá chính user_id bảo đảm điều này ở tầng dữ liệu.
 function session_issue(array $u): void {
     $token=bin2hex(random_bytes(32));
@@ -139,14 +162,42 @@ function session_issue(array $u): void {
         [(int)$u['user_id'],hash('sha256',$token),client_ip(),substr((string)($_SERVER['HTTP_USER_AGENT']??''),0,255)]);
     $_SESSION['sid']=$token; $_SESSION['sid_seen']=time();
 }
+// Pass only static SQL expressions from the caller, never request values.
+function session_expiry_sql(string $roleExpr, string $createdExpr, string $seenExpr): string {
+    $privIdle = SESSION_PRIVILEGED_IDLE_MINUTES;
+    $privAbsolute = SESSION_PRIVILEGED_ABSOLUTE_MINUTES;
+    $custIdle = SESSION_CUSTOMER_IDLE_MINUTES;
+    $custAbsolute = SESSION_CUSTOMER_ABSOLUTE_MINUTES;
+    return "(CASE WHEN $roleExpr IN ('ADMIN','STAFF') THEN
+        ($seenExpr <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL $privIdle MINUTE)
+        OR $createdExpr <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL $privAbsolute MINUTE))
+        ELSE ($seenExpr <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL $custIdle MINUTE)
+        OR $createdExpr <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL $custAbsolute MINUTE)) END)";
+}
+
 function session_check(int $userId): bool {
-    $token=$_SESSION['sid']??null;
-    if(!is_string($token)||strlen($token)!==64) return false;
-    $row=one('SELECT token_hash FROM User_Sessions WHERE user_id=?',[$userId]);
-    if(!$row||!hash_equals($row['token_hash'],hash('sha256',$token))) return false;
-    if(time()-(int)($_SESSION['sid_seen']??0)>=60) {
-        $_SESSION['sid_seen']=time();
-        query('UPDATE User_Sessions SET last_seen_at=UTC_TIMESTAMP() WHERE user_id=?',[$userId]);
+    $token = $_SESSION['sid'] ?? null;
+    if (!is_string($token) || strlen($token) !== 64) return false;
+    $hash = hash('sha256', $token);
+    $expiry = session_expiry_sql('u.role', 's.created_at', 's.last_seen_at');
+    $row = one("SELECT s.token_hash,u.role FROM User_Sessions s JOIN Users u ON u.user_id=s.user_id
+        WHERE s.user_id=? AND u.status='ACTIVE' AND NOT $expiry", [$userId]);
+    if (!$row || !hash_equals($row['token_hash'], $hash)) return false;
+    if (time() - (int)($_SESSION['sid_seen'] ?? 0) >= 60) {
+        // Never refresh a replacement token (or resurrect an expired row).
+        // The exact hash is revoked on account changes. Updating only the
+        // session row avoids taking Users locks in reverse order.
+        $roleSql = in_array($row['role'], ['ADMIN','STAFF'], true) ? "'ADMIN'" : "'CUSTOMER'";
+        $touchExpiry = session_expiry_sql($roleSql, 'created_at', 'last_seen_at');
+        $seen = query("UPDATE User_Sessions SET last_seen_at=UTC_TIMESTAMP()
+            WHERE user_id=? AND token_hash=? AND NOT $touchExpiry", [$userId, $hash]);
+        if ($seen->rowCount() === 0) {
+            // A timestamp written in this same second can legitimately be a no-op.
+            $current = one("SELECT 1 FROM User_Sessions s JOIN Users u ON u.user_id=s.user_id
+                WHERE s.user_id=? AND s.token_hash=? AND u.status='ACTIVE' AND NOT $expiry", [$userId, $hash]);
+            if (!$current) return false;
+        }
+        $_SESSION['sid_seen'] = time();
     }
     return true;
 }
@@ -166,6 +217,10 @@ function revoke_password_reset_tokens(int $userId, ?int $excludeTokenId = null):
     }
     query("UPDATE Auth_Tokens SET revoked_at=UTC_TIMESTAMP() WHERE user_id=? AND purpose='RESET_PASSWORD' AND used_at IS NULL AND revoked_at IS NULL", [$userId]);
 }
+function revoke_email_verification_tokens(int $userId): void {
+    query("UPDATE Auth_Tokens SET revoked_at=UTC_TIMESTAMP()
+        WHERE user_id=? AND purpose='VERIFY_EMAIL' AND used_at IS NULL AND revoked_at IS NULL", [$userId]);
+}
 function user_revoke_auth_state(int $userId, ?int $excludeResetTokenId = null): void {
     session_revoke($userId);
     revoke_password_reset_tokens($userId, $excludeResetTokenId);
@@ -184,7 +239,7 @@ function throttle(string $purpose,string $identity,int $limit,int $windowMinutes
     }
     $key=hash('sha256',$purpose.'|'.$identity);
     query("INSERT INTO Api_Rate_Limits (bucket_key,attempts,window_start) VALUES (?,1,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE attempts=IF(window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL {$mins} MINUTE),1,attempts+1), window_start=IF(window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL {$mins} MINUTE),UTC_TIMESTAMP(),window_start)",[$key]);
-    if((int)one('SELECT attempts FROM Api_Rate_Limits WHERE bucket_key=?',[$key])['attempts']>$limit) {
+    if((int)(one('SELECT attempts FROM Api_Rate_Limits WHERE bucket_key=?',[$key])['attempts']??0)>$limit) {
         $wait = ($mins >= 60 && $mins % 60 === 0) ? (($mins / 60) . ' giờ') : ($mins . ' phút');
         fail('Bạn thao tác quá nhiều lần. Vui lòng thử lại sau ' . $wait . '.', 429);
     }

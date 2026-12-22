@@ -38,11 +38,12 @@ function paymentStateView(p) {
   } else if (returned === 'pending') { heading = 'Đang xác nhận thanh toán'; message = 'Đang chờ xác nhận từ VNPAY. Trạng thái sẽ tự cập nhật; bạn không cần thanh toán lại.';
   } else if (returned === 'cancelled' || returned === 'failed') { tone = 'is-warning'; heading = returned === 'cancelled' ? 'Bạn đã hủy thanh toán' : 'Thanh toán chưa hoàn tất'; message = 'Đang chờ cập nhật giao dịch từ VNPAY. Bạn có thể kiểm tra lại trạng thái hoặc xem đơn hàng.';
   } else if (p.expired) { tone = 'is-warning'; heading = 'Phiên thanh toán đã hết hạn'; message = 'Nếu chưa thanh toán, hãy vào Đơn hàng để hủy đơn và đặt lại. Nếu đã trả tiền, vui lòng kiểm tra trạng thái hoặc liên hệ cửa hàng.'; }
-  const payLink = p.url && !returned && p.status === 'PENDING' && !inactive && !p.expired;
+  const url = safePaymentUrl(p.url);
+  const payLink = url && !returned && p.status === 'PENDING' && !inactive && !p.expired;
   return `<div class="payment-state ${tone}"><div class="payment-state-icon">${p.status === 'SUCCESS' ? icon('shield') : scanIcon()}</div><h2 id="payment-heading">${heading}</h2><p>${message}</p></div>
     ${p.sandbox ? '<div class="sandbox-note">VNPAY Sandbox · Không thu tiền thật</div>' : ''}
     <div class="payment-receipt"><span>Số tiền thanh toán</span><strong>${money(p.amount)}</strong><div><span>Mã đơn hàng</span><b>${esc(p.id)}</b></div>${p.transactionId ? `<div><span>Mã giao dịch VNPAY</span><b>${esc(p.transactionId)}</b></div>` : ''}</div>
-    ${payLink ? `${Number.isFinite(paymentRemainingMs(p)) ? '<div class="payment-expiry">Thời gian còn lại <strong id="payment-countdown"></strong></div>' : ''}<a class="btn lime payment-primary" id="vnpay-open" href="${esc(p.url)}" rel="noreferrer">Mở VNPAY để quét mã ${scanIcon()}</a><p class="payment-caption">Mã QR hiển thị tại cổng thanh toán VNPAY.</p>` : ''}
+    ${payLink ? `${Number.isFinite(paymentRemainingMs(p)) ? '<div class="payment-expiry">Thời gian còn lại <strong id="payment-countdown"></strong></div>' : ''}<a class="btn lime payment-primary" id="vnpay-open" href="${esc(url)}" rel="noreferrer">Mở VNPAY để quét mã ${scanIcon()}</a><p class="payment-caption">Mã QR hiển thị tại cổng thanh toán VNPAY.</p>` : ''}
     <div class="payment-actions">${p.status !== 'SUCCESS' && !inactive ? '<button type="button" class="btn light" data-payment-refresh>Kiểm tra trạng thái</button>' : ''}<a class="${p.status === 'SUCCESS' ? 'btn lime' : 'link'}" href="orders.html">Xem đơn hàng <i class="arr" aria-hidden="true"></i></a></div><p class="payment-feedback" id="payment-feedback" role="status"></p>`;
 }
 

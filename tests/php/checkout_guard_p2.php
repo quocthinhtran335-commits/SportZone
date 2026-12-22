@@ -92,7 +92,10 @@ try {
     $first = confirmed($u, 'guard-customer-first');
     $placed = checkout_place($first);
     check($placed['payment'] === 'COD', 'Checkout is allowed for the fifth PENDING order');
-    check(checkout_place($first) === $placed, 'Existing key returns its order at the cap');
+    $_SESSION['coupon'] = 'LATER-CART-COUPON';
+    check(checkout_place($first) === $placed && $_SESSION['coupon'] === 'LATER-CART-COUPON', 'Exact retry at cap returns order and preserves current coupon');
+    rejected(fn() => checkout_place(array_replace($first,['expectedTotal'=>1])),409,'Changed confirmation is not a retry','CHECKOUT_REQUEST_CONFLICT');
+    $_SESSION['coupon'] = '';
     query('INSERT INTO Cart_Items (user_id,variant_id,quantity) VALUES (9902,9902,1)');
     $next = confirmed($u, 'guard-customer-next-order');
     rejected(fn() => checkout_place($next), 409, 'A sixth PENDING order is rejected', 'CHECKOUT_PENDING_LIMIT');
@@ -126,6 +129,14 @@ try {
     query("UPDATE Orders SET order_status='CANCELLED' WHERE checkout_key='guard-other-connection'");
     check(checkout_place($next)['payment'] === 'COD', 'Cancelling a pending order frees a slot');
 
+    // Check historical order keys with no request fingerprint safely conflict.
+    $historic = array_replace($next,['key'=>'guard-existing-pending-1']);
+    rejected(fn()=>checkout_order($historic,$u),409,'Historical request cannot be replayed blindly','CHECKOUT_REQUEST_CONFLICT');
+    // Isolated cart/checkout caps use fixture counts, with no real payment.
+    check(cart_increase_fits(['lines'=>24,'units'=>49],0,1)
+        && !cart_increase_fits(['lines'=>25,'units'=>25],0,1)
+        && !cart_increase_fits(['lines'=>5,'units'=>50],9,10)
+        && cart_increase_fits(['lines'=>26,'units'=>51],8,7), 'Cart limit boundaries preserve reductions');
     prime_bucket('checkout-user', 'user:9902', 9);
     check(checkout_place($next)['payment'] === 'COD', 'Checkout allowed at account limit');
     rejected(fn() => checkout_place($next), 429, 'Checkout account over budget');
@@ -133,6 +144,31 @@ try {
     check(checkout_place($next)['payment'] === 'COD', 'Checkout allowed again after the window');
     prime_bucket('checkout-ip', client_ip(), 60);
     rejected(fn() => checkout_place($next), 429, 'Checkout IP over budget independently');
+
+    $config['bank']['enabled'] = true;
+    query("UPDATE Orders SET order_status='CANCELLED' WHERE user_id=9902");
+    foreach ([1, 2] as $n) {
+        order_fixture(db(), 9902, "guard-online-$n", 'PENDING');
+        query("INSERT INTO Payments (order_id,request_key,payment_method,amount,payment_status)
+            VALUES (?,?, 'BANK_TRANSFER',100000,'PENDING')",
+            [(int)db()->lastInsertId(), "pay-online-$n"]);
+    }
+    query('INSERT INTO Cart_Items (user_id,variant_id,quantity) VALUES (9902,9902,1)');
+    $wouldPay = array_replace(confirmed($u, 'guard-new-online-key'), ['payment'=>'bank']);
+    rejected(fn()=>checkout_order($wouldPay,$u),409,'Unpaid online cap preserves checkout cart','CHECKOUT_UNPAID_ONLINE_LIMIT');
+    check((int)one('SELECT quantity FROM Cart_Items WHERE user_id=9902 AND variant_id=9902')['quantity']===1,
+        'Online cap did not consume cart or stock');
+    query("UPDATE Orders SET order_status='CANCELLED' WHERE checkout_key='guard-online-1'");
+    check(str_starts_with(checkout_order($wouldPay,$u),'SZ-'), 'Cancelling one unpaid online order frees exactly a slot without a provider call');
+    query('INSERT INTO Cart_Items (user_id,variant_id,quantity) VALUES (9902,9902,1)');
+    query("INSERT INTO Coupons (coupon_id,code,discount_type,discount_value,min_order_value,starts_at,expiry_date)
+        VALUES (9903,'GUARD-PRIVATE','FIXED',1000,2000000,UTC_TIMESTAMP()-INTERVAL 1 DAY,UTC_TIMESTAMP()+INTERVAL 1 DAY)");
+    $outcomes=[];
+    foreach (['GUARD-PRIVATE','GUARD-UNKNOWN'] as $code) {
+        try { coupon_apply(['code'=>$code]); throw new RuntimeException('Expected a non-applicable code'); }
+        catch (CouponUnavailable $e) { $outcomes[]=[$e->getCode(),$e->apiCode,$e->getMessage()]; }
+    }
+    check($outcomes[0]===$outcomes[1],'Private code eligibility and absent code have the same customer response');
 
     $coupon = ['code' => 'P2TEST'];
     prime_bucket('coupon-actor', 'user:9902', 19);
@@ -150,8 +186,13 @@ try {
     $_SESSION = ['csrf' => 'other-guest-fixture'];
     coupon_apply($coupon);
     check($_SESSION['coupon'] === 'P2TEST', 'Separate guest session has its own budget');
-    prime_bucket('coupon-ip', client_ip(), 120);
+    prime_bucket('coupon-ip', client_ip(), 60);
     rejected(fn() => coupon_apply($coupon), 429, 'Coupon IP over budget independently');
+    // A fixture old guest cart may be reduced even if it exceeds the new cap.
+    $_SESSION = ['guest_cart' => [9902=>1] + array_fill_keys(range(10001,10025),2)];
+    rejected(fn()=>cart_set(['variantId'=>9902,'qty'=>1,'mode'=>'add']),409,'Increasing an over-limit guest cart is blocked','CART_LIMIT');
+    cart_set(['variantId'=>9902,'qty'=>0,'mode'=>'set','expectedQty'=>1]);
+    check(!isset($_SESSION['guest_cart'][9902]), 'Deleting from an over-limit guest cart remains available');
 } finally {
     $server->exec("DROP DATABASE `$dbName`");
 }

@@ -68,7 +68,8 @@ function a_return_approve(array $d, array $admin): array {
             fail('Đơn COD đang chờ đối soát thu tiền: hãy xác nhận đã thu hoặc xác nhận chưa thu tiền COD trước khi hoàn tất trả hàng.', 409);
         }
         // Nhập kho lại toàn bộ hàng trong đơn, ghi sổ kho RETURN (event_key chống ghi trùng).
-        $items = query('SELECT ri.*,oi.variant_id FROM Return_Items ri JOIN Order_Items oi ON oi.order_item_id=ri.order_item_id WHERE ri.return_id=? ORDER BY oi.variant_id FOR UPDATE', [$r['return_id']])->fetchAll();
+        $items = query('SELECT ri.*,oi.variant_id,oi.unit_price,oi.discount_amount FROM Return_Items ri JOIN Order_Items oi ON oi.order_item_id=ri.order_item_id WHERE ri.return_id=? ORDER BY oi.variant_id,ri.return_item_id FOR UPDATE', [$r['return_id']])->fetchAll();
+        if (!$items) fail('Hồ sơ hoàn hàng không có dòng sản phẩm. Vui lòng kiểm tra dữ liệu trước khi duyệt.', 409, 'RETURN_ITEMS_MISSING');
         foreach ($items as $i) {
             query('SELECT variant_id FROM Product_Variants WHERE variant_id=? FOR UPDATE', [$i['variant_id']]);
             if (!one('SELECT movement_id FROM Inventory_Movements WHERE event_key=?', ['return-' . $i['order_item_id']])) {
@@ -80,7 +81,8 @@ function a_return_approve(array $d, array $admin): array {
         }
         // Chỉ tạo yêu cầu hoàn tiền khi khoản thanh toán đã thu thành công (SUCCESS); với COD xác nhận chưa thu thì không tạo hoàn tiền.
         $refundAmt = 0; $alreadyCommitted = 0;
-        if ($p['payment_status'] === 'SUCCESS' && !one('SELECT refund_id FROM Refunds WHERE request_key=?', ['refund-return-' . $r['return_id']])) {
+        $savedReturnRefund = one('SELECT amount,status FROM Refunds WHERE request_key=?', ['refund-return-' . $r['return_id']]);
+        if ($p['payment_status'] === 'SUCCESS' && !$savedReturnRefund) {
             $alreadyCommitted = (int)one("SELECT COALESCE(SUM(amount),0) AS s FROM Refunds WHERE payment_id=? AND status IN ('PENDING','SUCCESS')", [$p['payment_id']])['s'];
             $remain = max(0, (int)$p['amount'] - $alreadyCommitted);
             if ($remain > 0) {
@@ -88,6 +90,14 @@ function a_return_approve(array $d, array $admin): array {
                 query("INSERT INTO Refunds (payment_id,order_id,return_id,request_key,refund_method,amount,reason,status) VALUES (?,?,?,?,?,?,?,'PENDING')",
                     [$p['payment_id'], $oid, $r['return_id'], 'refund-return-' . $r['return_id'], $p['payment_method'] === 'COD' ? 'CASH' : 'ORIGINAL_PAYMENT', $refundAmt, 'Hoàn hàng cho đơn ' . $o['order_code'] . ': ' . mb_substr((string)$r['reason'], 0, 400, 'UTF-8')]);
             }
+        }
+        // Phân bổ số hoàn thực tế (bao gồm phí vận chuyển nếu có, sau khi trừ
+        // các khoản đã cam kết) vào các dòng. COD chưa thu có tổng hoàn bằng 0.
+        $allocatedTotal = $savedReturnRefund && in_array($savedReturnRefund['status'], ['PENDING','SUCCESS'], true)
+            ? (int)$savedReturnRefund['amount'] : $refundAmt;
+        $allocations = return_refund_allocations($items, $allocatedTotal);
+        foreach ($items as $i => $item) {
+            query('UPDATE Return_Items SET refund_amount=? WHERE return_item_id=?', [$allocations[$i], $item['return_item_id']]);
         }
         query("UPDATE Returns SET status='COMPLETED' WHERE return_id=?", [$r['return_id']]);
         query("UPDATE Orders SET order_status='RETURNED' WHERE order_id=?", [$oid]);
@@ -111,4 +121,29 @@ function a_return_approve(array $d, array $admin): array {
         ]);
     });
     return order_detail($code, $admin);
+}
+
+// Chia theo giá trị hàng sau chiết khấu, giữ đúng tổng tới từng đồng.
+function return_refund_allocations(array $items, int $total): array {
+    if (!$items) return [];
+    $weights = array_map(static fn($i): int => max(0, (int)$i['quantity'] * (int)$i['unit_price'] - (int)$i['discount_amount']), $items);
+    $weightTotal = array_sum($weights);
+    if ($weightTotal === 0) {
+        $weights = array_fill(0, count($items), 1);
+        $weightTotal = count($items);
+    }
+    $allocated = [];
+    $remainder = $total;
+    foreach ($weights as $i => $weight) {
+        $share = min($remainder, (int)floor($total * ($weight / $weightTotal)));
+        $allocated[$i] = $share;
+        $remainder -= $share;
+    }
+    // Phần nguyên lẻ do làm tròn: thứ tự khóa dòng cố định ở truy vấn trên.
+    foreach ($weights as $i => $weight) {
+        if ($remainder === 0) break;
+        if ($weight > 0) { $allocated[$i]++; $remainder--; }
+    }
+    if ($remainder > 0) $allocated[array_key_first(array_filter($weights))] += $remainder;
+    return $allocated;
 }

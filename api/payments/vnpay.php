@@ -94,7 +94,7 @@ function vnpay_payment(array $data, array $user): array {
         'expiresAt' => gmdate('c', $expires), 'serverTime' => gmdate('c'),
         'expired' => $expires <= time(), 'available' => vnpay_ready(),
         'sandbox' => strpos($config['vnpay']['payment_url'], 'https://sandbox.') === 0,
-        'url' => $canPay ? vnpay_url($order, $payment, $_SERVER['REMOTE_ADDR'] ?? '') : null,
+        'url' => $canPay ? vnpay_url($order, $payment, client_ip()) : null,
     ];
 }
 

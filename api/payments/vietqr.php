@@ -66,7 +66,7 @@ function qr_payment(array $data, array $user, bool $prepare = false): array {
             $q = $p ? one('SELECT * FROM QR_Payments WHERE payment_id=? FOR UPDATE', [$p['payment_id']]) : null;
             if (!$q) fail('Đơn hàng không dùng thanh toán VietQR.', 409);
             $expired = $q['expires_at'] !== null && strtotime($q['expires_at'] . ' UTC') <= time();
-            $canPay = $p['payment_status'] === 'PENDING' && !in_array($o['order_status'], ['CANCELLED', 'RETURNED'], true) && !$expired;
+            $isPending = $p['payment_status'] === 'PENDING' && !in_array($o['order_status'], ['CANCELLED', 'RETURNED'], true);
             $samePayment = (int)$p['payment_id'] === $initial['paymentId']
                 && qr_amount($p['amount']) === $initial['amount'] && qr_amount($o['final_amount']) === $initial['orderAmount']
                 && $q['provider'] === 'PAYOS' && (string)$q['provider_order_code'] === $initial['providerCode']
@@ -74,7 +74,9 @@ function qr_payment(array $data, array $user, bool $prepare = false): array {
             if (!$samePayment) fail('Thông tin thanh toán đã thay đổi. Vui lòng tải lại đơn hàng.', 409, 'QR_PAYMENT_CHANGED');
             $cancelLink = null;
             // Another request may already have saved a verified link; do not apply stale 231 recovery.
-            if ($canPay && !$q['payment_link_id']) {
+            if ($isPending && !$q['payment_link_id'] && ($remote['outcome'] === 'created' || !$expired)) {
+                // A verified create result remains useful for reconciliation even if the QR
+                // expired during I/O. The response will still hide expired payment options.
                 if ($remote['outcome'] === 'created') {
                     payos_apply_created_in_tx($p, $remote['data']);
                 } else {
@@ -88,7 +90,13 @@ function qr_payment(array $data, array $user, bool $prepare = false): array {
             } elseif ($o['order_status'] === 'CANCELLED' && $p['payment_status'] === 'CANCELLED'
                 && $remote['outcome'] === 'created') {
                 // A signed create response arrived after local cancellation; the first cancel may have raced it.
-                $cancelLink = array_replace($q, ['payment_link_id' => $remote['data']['paymentLinkId']]);
+                $linkId = $remote['data']['paymentLinkId'];
+                if (!$q['payment_link_id']) {
+                    // Retain only the signed identity for any late transfer; never serve this QR.
+                    query('UPDATE QR_Payments SET payment_link_id=? WHERE payment_id=?', [$linkId, $p['payment_id']]);
+                    $q['payment_link_id'] = $linkId;
+                }
+                $cancelLink = array_replace($q, ['payment_link_id' => $linkId]);
             }
             return ['o' => $o, 'p' => $p, 'q' => $q, 'cancelLink' => $cancelLink];
         });

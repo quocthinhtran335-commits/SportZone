@@ -71,3 +71,17 @@ Keep the Node relay bound to `127.0.0.1:8081` — do **not** set `host` to `0.0.
    - Stop `npm --prefix realtime start`, change an image (or verify disconnected state), then start Node again: both devices automatically reconnect with exponential backoff and run a catch-up sync on `open`.
 
 The relay intentionally has no public publish route. Requests to `/internal/publish` are accepted only directly from PHP on loopback with the shared token. The event payload contains only `type` and `productId`.
+
+The Apache project directory must honor .htaccess (or have an equivalent
+server-level deny rule for the entire /SportZone/realtime path). This protects
+Node source, dependencies and secrets from normal file serving and does not
+affect the distinct /ws reverse-proxy location. After deploying, verify this
+with a harmless temporary file in a staging copy. If a real token was exposed
+in a previous deployment, replace it in both private config files and restart
+the relay; denying the directory does not revoke a copied token.
+
+The relay defaults to 256 total WebSockets and 64 per direct TCP peer. Set
+maxClientsPerPeer or SPORTZONE_REALTIME_MAX_CLIENTS_PER_PEER to tune the second
+bound (1–10000). A reverse proxy appears as a single peer. If it enforces its
+own per-client limits, set the relay's peer cap to the relay's total cap.
+Forwarded address headers do not determine the relay's per-peer bucket.

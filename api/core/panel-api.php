@@ -47,6 +47,11 @@ function panel_json_error(Throwable $e, string $logPrefix): never {
     } else {
         error_log($logPrefix . ': ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
     }
+    // Sau khi một phản hồi stream đã bắt đầu, không chèn JSON vào dữ liệu tệp.
+    if (headers_sent()) {
+        error_log($logPrefix . ': Could not send error response after output started (HTTP ' . $status . ').');
+        exit;
+    }
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
     header_remove('Content-Disposition');

@@ -179,6 +179,10 @@ try {
     $retPaid = a_return_approve(['code' => 'SZ-T2-COD-PAID'], $admin);
     check($retPaid['order']['order_status'] === 'RETURNED' && $retPaid['returns'][0]['status'] === 'COMPLETED', 'COD đã thu hoàn tất trả hàng');
     check((int)one('SELECT COUNT(*) n FROM Refunds WHERE order_id=9503')['n'] === 1, 'COD đã thu trả hàng tạo đúng 1 yêu cầu hoàn tiền');
+    check((int)one('SELECT refund_amount FROM Return_Items WHERE return_id=9503')['refund_amount'] === 530000,
+        'Tổng các dòng hoàn khớp khoản hoàn và bao gồm phí giao hàng');
+    $split = return_refund_allocations([['unit_price'=>6,'quantity'=>1,'discount_amount'=>0],['unit_price'=>4,'quantity'=>1,'discount_amount'=>0]], 13);
+    check($split === [8,5], 'Chia tiền hoàn theo giá trị hàng, chính xác đến một đồng');
     check((int)one('SELECT stock_quantity FROM Product_Variants WHERE variant_id=9501')['stock_quantity'] === 11, 'COD đã thu trả hàng cộng kho 1 lần (10 -> 11)');
     rejected(fn() => a_return_approve(['code' => 'SZ-T2-COD-PAID'], $admin), 409, 'Bấm duyệt trả hàng lần 2 bị chặn');
     check((int)one('SELECT COUNT(*) n FROM Refunds WHERE order_id=9503')['n'] === 1, 'Bấm duyệt lần 2 vẫn chỉ có đúng 1 yêu cầu hoàn tiền');
@@ -191,6 +195,11 @@ try {
     $retUnpaid = a_return_approve(['code' => 'SZ-T2-COD-UNPAID'], $admin);
     check($retUnpaid['order']['order_status'] === 'RETURNED' && $retUnpaid['returns'][0]['status'] === 'COMPLETED', 'COD chưa thu hoàn tất trả hàng');
     check((int)one('SELECT COUNT(*) n FROM Refunds WHERE order_id=9504')['n'] === 0, 'COD xác nhận chưa thu không tạo khoản hoàn');
+    check((int)one('SELECT refund_amount FROM Return_Items WHERE return_id=9504')['refund_amount'] === 0,
+        'COD chưa thu không có tiền hoàn ở dòng hàng');
+    a_return_reject(['code'=>'SZ-T2-COD-WAIT','note'=>'Mẫu quyết định từ chối'], $admin);
+    rejected_code(fn()=>change_order(['id'=>'SZ-T2-COD-WAIT','operation'=>'return_request','reasonCode'=>'DEFECT'], $cust1), 409,
+        'RETURN_REQUEST_REJECTED','Yêu cầu đã từ chối giữ nguyên quyết định');
     check((int)one('SELECT stock_quantity FROM Product_Variants WHERE variant_id=9501')['stock_quantity'] === 12, 'COD chưa thu vẫn nhập kho đúng 1 lần (11 -> 12)');
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -415,7 +424,7 @@ try {
     $c07AfterCart = cart_rows($cust2);
     $c07AfterTotals = coupon_calc($c07AfterCart, 'C07ONE', $cust2);
     $c07AfterFingerprint = cart_fingerprint($c07AfterCart, 'C07ONE', $c07AfterTotals);
-    $c07Order = checkout_order([
+    $c07Request = [
         'key' => $c07Key,
         'name' => 'Khách C07',
         'phone' => '0900000002',
@@ -424,17 +433,10 @@ try {
         'payment' => 'cod',
         'expectedCartFingerprint' => $c07AfterFingerprint,
         'expectedTotal' => $c07AfterTotals['total'],
-    ], $cust2);
-    $c07Replay = checkout_order([
-        'key' => $c07Key,
-        'name' => 'Dữ liệu gửi lại',
-        'phone' => '0900000003',
-        'address' => 'Địa chỉ gửi lại không được dùng',
-        'note' => '',
-        'payment' => 'cod',
-        'expectedCartFingerprint' => $c07AfterFingerprint,
-        'expectedTotal' => $c07AfterTotals['total'],
-    ], $cust2);
+    ];
+    $c07Order = checkout_order($c07Request, $cust2);
+    $c07Replay = checkout_order($c07Request, $cust2);
+    rejected_code(fn()=>checkout_order(array_replace($c07Request,['name'=>'Tên khác']),$cust2),409,'CHECKOUT_REQUEST_CONFLICT','C07: cùng mã với xác nhận khác bị từ chối');
     check($c07Replay === $c07Order, 'C07: gửi lại cùng key sau khi giỏ rỗng trả đúng đơn cũ');
     check((int)one('SELECT COUNT(*) n FROM Orders WHERE checkout_key=?', [$c07Key])['n'] === 1, 'C07: cùng key chỉ tạo một đơn');
     $c07Item = one('SELECT variant_id,size_snapshot,quantity FROM Order_Items oi JOIN Orders o ON o.order_id=oi.order_id WHERE o.checkout_key=?', [$c07Key]);

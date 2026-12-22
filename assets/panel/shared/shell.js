@@ -1,5 +1,5 @@
 // Khung dùng chung cho trang quản trị và nhân viên: kiểm tra quyền, thanh điều hướng, huy hiệu và định tuyến theo #hash.
-import { api, html, raw, mount, $, $$, toast } from './core.js';
+import { api, html, raw, mount, $, $$, toast, drawer } from './core.js';
 import { renderUserCard } from './usercard.js';
 
 let badgeTimer = 0;
@@ -7,6 +7,7 @@ let activeBadgeCounts = () => ({});
 
 export function refreshBadges() {
   clearTimeout(badgeTimer);
+  if (api.accessLost) return;
   badgeTimer = setTimeout(async () => {
     try {
       const counts = activeBadgeCounts(await api.get('badges'));
@@ -99,6 +100,7 @@ export function createPanelApp({
   }
 
   async function route() {
+    if (api.accessLost) return;
     const [path, qs = ''] = location.hash.replace(/^#\/?/, '').split('?');
     const id = views[path] ? path : defaultRoute;
     if (!views[path] && path) history.replaceState(null, '', `#/${defaultRoute}`);
@@ -138,12 +140,29 @@ export function createPanelApp({
 
   async function boot() {
     api.onAuthLost = () => {
+      if (api.accessLost) return;
+      api.accessLost = true;
+      api.csrf = '';
+      ++token;
+      clearTimeout(badgeTimer);
+      me = null;
+      $('#shell').hidden = true;
+      main.replaceChildren();
+      for (const id of ['#who', '#top-user', '#nav', '#page-title', '#page-tag']) $(id)?.replaceChildren();
+      drawer.revision++;
+      drawer.onClick = null;
+      for (const el of $$('dialog')) {
+        if (el.open) el.close();
+        el.replaceChildren();
+      }
+      gate('login');
       toast(authLostText, 'bad');
-      setTimeout(() => location.reload(), 1600);
+      location.replace('admin-login.html?next=' + encodeURIComponent(loginNext));
     };
     try {
       me = await api.me();
     } catch (err) {
+      if (api.accessLost) return;
       mount($('#gate'), html`<div class="panel"><h1>Chưa kết nối được máy chủ</h1><p>${err.message}</p><button class="btn primary" onclick="location.reload()">Thử lại</button></div>`);
       $('#gate').hidden = false;
       return;

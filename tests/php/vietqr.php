@@ -27,7 +27,7 @@ function webhook(int $id, array $changes=[]): array {
 }
 try {
     db()->exec("CREATE TABLE Orders(order_id BIGINT PRIMARY KEY,order_code VARCHAR(40),user_id INT,order_status VARCHAR(20),final_amount DECIMAL(15,2)) ENGINE=InnoDB;
-        CREATE TABLE Payments(payment_id BIGINT PRIMARY KEY,order_id BIGINT,request_key VARCHAR(100),payment_method VARCHAR(30),amount DECIMAL(15,2),payment_status VARCHAR(20),transaction_id VARCHAR(255),paid_at DATETIME,failure_reason VARCHAR(500),
+        CREATE TABLE Payments(payment_id BIGINT PRIMARY KEY,order_id BIGINT,request_key VARCHAR(100),payment_method VARCHAR(30),amount DECIMAL(15,2),payment_status VARCHAR(20),transaction_id VARCHAR(255),paid_at DATETIME,failure_reason VARCHAR(500),updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         successful_order_id BIGINT GENERATED ALWAYS AS (CASE WHEN payment_status='SUCCESS' THEN order_id ELSE NULL END) STORED,
         UNIQUE KEY(payment_method,transaction_id),UNIQUE KEY(successful_order_id)) ENGINE=InnoDB;
         CREATE TABLE Order_Tracking(order_id BIGINT,status_update VARCHAR(30),note TEXT) ENGINE=InnoDB;
@@ -50,7 +50,9 @@ try {
     check(strlen($q['description'])===9 && qr_amount($q['provider_order_code'])>1000000000000,'provider code and 9-character transfer note');
     $bad=webhook(2);$bad['data']['amount']=1;
     rejected(fn()=>payos_webhook($bad),401,'tampered webhook rejected');
-    rejected(fn()=>payos_webhook(webhook(2,['amount'=>1])),422,'signed wrong amount rejected');
+    check(payos_webhook(webhook(2,['amount'=>120000,'reference'=>'SHORTREF2']))==='reconcile'
+        && one('SELECT payment_status FROM Payments WHERE payment_id=2')['payment_status']==='PENDING',
+        'verified differing amount is queued without marking paid');
     rejected(fn()=>payos_webhook(webhook(2,['accountNumber'=>'ALTTESTACCT'])),422,'signed wrong receiving account rejected');
     rejected(fn()=>payos_webhook(webhook(2,['paymentLinkId'=>str_repeat('f',32)])),422,'signed wrong link rejected');
     rejected(fn()=>payos_webhook(webhook(2,['currency'=>'USD'])),422,'wrong currency rejected');
@@ -58,7 +60,7 @@ try {
     check(payos_webhook(webhook(2,['code'=>'01']))==='ignored','failed provider status cannot mark paid');
     check(payos_webhook(webhook(2))==='paid','valid webhook marks payment successful');
     check(one('SELECT paid_at FROM Payments WHERE payment_id=2')['paid_at']==='2026-11-09 05:30:00','bank timestamp converted to UTC');
-    check(payos_webhook(webhook(2))==='duplicate' && (int)one('SELECT COUNT(*) n FROM Order_Tracking WHERE order_id=2')['n']===1,'duplicate webhook has no repeated effects');
+    check(payos_webhook(webhook(2))==='duplicate' && (int)one('SELECT COUNT(*) n FROM Order_Tracking WHERE order_id=2')['n']===2,'duplicate webhook has no repeated effects');
     $paid=qr_payment(['id'=>'SZ-TEST-2'],['user_id'=>1]);
     check($paid['status']==='SUCCESS' && !$paid['imageUrl'] && !$paid['qrPayload'],'paid QR hidden and status ready for polling');
     fixture(3);

@@ -13,6 +13,7 @@ function payos_expiry_candidates(int $limit): array {
     if ($limit < 1 || $limit > 100) throw new InvalidArgumentException('Giới hạn lô: 1–100.');
     return query("SELECT p.order_id,p.payment_id,p.updated_at,p.failure_reason,q.provider_order_code,q.payment_link_id,q.expires_at,
                   CASE WHEN p.failure_reason LIKE 'PayOS cần đối soát: QR quá hạn:%'
+                              OR p.failure_reason LIKE 'PayOS cần đối soát giao dịch:%'
                        THEN DATE_ADD(p.updated_at, INTERVAL 15 MINUTE) ELSE q.expires_at END AS due_at
              FROM QR_Payments q JOIN Payments p ON p.payment_id=q.payment_id JOIN Orders o ON o.order_id=p.order_id
              LEFT JOIN Shipments s ON s.order_id=o.order_id
@@ -74,6 +75,9 @@ function payos_expire_one(array $candidate, bool $apply = false): array {
             query("UPDATE Orders SET order_status='CANCELLED',cancelled_at=UTC_TIMESTAMP(),cancel_reason=? WHERE order_id=?", [$detail, $oid]);
             query("INSERT INTO Order_Tracking (order_id,status_update,note,changed_by) VALUES (?,'CANCELLED',?,NULL)",
                   [$oid, 'Hệ thống hủy đơn, hoàn kho: ' . $detail]);
+        } elseif (payos_has_transfer_issue($payment)) {
+            // Advance the retry window without replacing evidence of transferred funds.
+            query('UPDATE Payments SET updated_at=UTC_TIMESTAMP() WHERE payment_id=?', [$pid]);
         } else {
             payos_flag_reconciliation_in_tx($order, $payment, $qr, 'QR quá hạn: ' . $detail);
         }

@@ -154,7 +154,9 @@ function order_detail(string $code, array $actor): array {
         $qr = $qrByPayId[(int)$p['payment_id']] ?? null;
         $isPayos = strpos((string)$p['request_key'], 'payos-') === 0 || (($qr['provider'] ?? '') === 'PAYOS');
         $isPayosUnlinked = $isPayos && empty($qr['payment_link_id']);
-        $isPayosFlagged = $isPayosUnlinked && is_string($p['failure_reason'] ?? null) && strpos($p['failure_reason'], 'PayOS cần đối soát:') === 0;
+        $reason = (string)($p['failure_reason'] ?? '');
+        $isPayosFlagged = str_starts_with($reason, 'PayOS cần đối soát:');
+        $hasPayosTransferIssue = str_starts_with($reason, 'PayOS cần đối soát giao dịch:');
         $canConfirm = $isAdmin && $p['payment_method'] !== 'VN_PAY' && !$isPayos && !$hasSuccess && (
             ($active && in_array($ps, ['PENDING', 'FAILED'], true) && (!$isCod || $st === 'DELIVERED')) ||
             (!$active && !$isCod && in_array($ps, ['PENDING', 'FAILED', 'CANCELLED'], true)));
@@ -162,8 +164,8 @@ function order_detail(string $code, array $actor): array {
             'refunded' => $committed, 'refunded_done' => $done,
             'refundable' => $ps === 'SUCCESS' ? max(0, (int)$p['amount'] - $committed) : 0,
             'can_confirm' => $canConfirm,
-            'can_reject' => $isAdmin && $p['payment_method'] !== 'VN_PAY' && (!$isPayos || $isPayosFlagged) && $active && $ps === 'PENDING',
-            'can_payos_reconcile' => $isAdmin && $isPayosUnlinked && $ps === 'PENDING' && $active,
+            'can_reject' => $isAdmin && $p['payment_method'] !== 'VN_PAY' && (!$isPayos || (($qr['provider'] ?? '') === 'PAYOS' && $isPayosUnlinked && $isPayosFlagged)) && $active && $ps === 'PENDING',
+            'can_payos_reconcile' => $isAdmin && ($qr['provider'] ?? '') === 'PAYOS' && ($isPayosUnlinked || $isPayosFlagged || $hasPayosTransferIssue) && $ps === 'PENDING' && $active,
             'confirm_hint' => $isCod ? 'COD: chỉ xác nhận sau khi đơn đã giao và đã thu tiền mặt.' : 'Chuyển khoản: nhập mã giao dịch ngân hàng và đúng số tiền cần thu.',
         ]);
     }
@@ -238,17 +240,19 @@ function a_shipments(array $actor): array {
 }
 
 // ── Chức năng 16: đối soát ────────────────────────────────────────────────
-function recon_base(): string {
+function recon_base(bool $allPayments = false): string {
     return "SELECT o.order_id,o.order_code,o.order_status,o.final_amount,o.recipient_name,o.created_at,o.delivered_at,
         p.payment_id,p.payment_method,p.payment_status,p.amount AS pay_amount,p.paid_at,p.transaction_id,p.failure_reason,
         (SELECT COALESCE(SUM(r.amount),0) FROM Refunds r WHERE r.payment_id=p.payment_id AND r.status IN ('PENDING','SUCCESS')) AS refund_committed,
         TIMESTAMPDIFF(HOUR,o.created_at,UTC_TIMESTAMP()) AS age_hours
-        FROM Orders o JOIN Payments p ON p.payment_id=" . eff_payment_sql('o');
+        FROM Orders o JOIN Payments p ON " . ($allPayments ? 'p.order_id=o.order_id' : 'p.payment_id=' . eff_payment_sql('o'));
 }
 function recon_conditions(): array {
     $refundCommitted = "(SELECT COALESCE(SUM(r.amount),0) FROM Refunds r WHERE r.payment_id=p.payment_id AND r.status IN ('PENDING','SUCCESS'))";
     return [
-        'payos_reconcile' => ["EXISTS (SELECT 1 FROM QR_Payments q WHERE q.payment_id=p.payment_id AND q.provider='PAYOS') AND p.payment_status='PENDING' AND o.order_status NOT IN ('CANCELLED','RETURNED') AND p.failure_reason LIKE 'PayOS cần đối soát:%'", 'o.created_at ASC'],
+        'payos_reconcile' => ["EXISTS (SELECT 1 FROM QR_Payments q WHERE q.payment_id=p.payment_id AND q.provider='PAYOS') AND
+            ((p.payment_status='PENDING' AND o.order_status NOT IN ('CANCELLED','RETURNED') AND p.failure_reason LIKE 'PayOS cần đối soát:%')
+             OR p.failure_reason LIKE 'PayOS cần đối soát giao dịch:%')", 'o.created_at ASC,p.payment_id ASC'],
         'cod_uncollected' => ["o.order_status='DELIVERED' AND p.payment_method='COD' AND p.payment_status<>'SUCCESS'", 'o.delivered_at ASC'],
         'bank_waiting' => ["p.payment_method<>'COD' AND p.payment_status IN ('PENDING','FAILED') AND o.order_status NOT IN ('CANCELLED','RETURNED')", 'o.created_at ASC'],
         'amount_mismatch' => ["p.payment_status IN ('SUCCESS','PENDING') AND p.amount<>o.final_amount", 'o.order_id DESC'],
@@ -258,7 +262,10 @@ function recon_conditions(): array {
 }
 function recon_counts(): array {
     $out = [];
-    foreach (recon_conditions() as $k => [$cond]) $out[$k] = (int)one('SELECT COUNT(*) AS n FROM Orders o JOIN Payments p ON p.payment_id=' . eff_payment_sql('o') . " WHERE $cond")['n'];
+    foreach (recon_conditions() as $k => [$cond]) {
+        $join = $k === 'payos_reconcile' ? 'p.order_id=o.order_id' : 'p.payment_id=' . eff_payment_sql('o');
+        $out[$k] = (int)one("SELECT COUNT(*) AS n FROM Orders o JOIN Payments p ON $join WHERE $cond")['n'];
+    }
     $out['no_payment'] = (int)one("SELECT COUNT(*) AS n FROM Orders o WHERE o.order_status NOT IN ('CANCELLED','RETURNED') AND NOT EXISTS (SELECT 1 FROM Payments p WHERE p.order_id=o.order_id)")['n'];
     $out['refund_pending'] = (int)one("SELECT COUNT(*) AS n FROM Refunds WHERE status='PENDING'")['n'];
     return $out;
@@ -280,7 +287,7 @@ function a_reconcile(): array {
     foreach ($coll as $c) { $collected += (int)$c['amt']; $methods[] = ['method' => $c['payment_method'], 'count' => (int)$c['n'], 'amount' => (int)$c['amt']]; }
     $checks = [];
     foreach (recon_conditions() as $k => [$cond, $order]) {
-        $rows = query(recon_base() . " WHERE $cond ORDER BY $order LIMIT 100")->fetchAll();
+        $rows = query(recon_base($k === 'payos_reconcile') . " WHERE $cond ORDER BY $order LIMIT 100")->fetchAll();
         $checks[$k] = array_map(fn($r) => cast($r, ['order_id', 'final_amount', 'payment_id', 'pay_amount', 'refund_committed', 'age_hours'], [], ['created_at', 'delivered_at', 'paid_at']), $rows);
     }
     $noPay = query("SELECT o.order_id,o.order_code,o.order_status,o.final_amount,o.recipient_name,o.created_at FROM Orders o WHERE o.order_status NOT IN ('CANCELLED','RETURNED') AND NOT EXISTS (SELECT 1 FROM Payments p WHERE p.order_id=o.order_id) ORDER BY o.order_id DESC LIMIT 100")->fetchAll();

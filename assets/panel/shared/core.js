@@ -15,23 +15,46 @@ export const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), 
 
 // ── API ────────────────────────────────────────────────────────────────────
 export class ApiError extends Error { constructor(m, status, code = '') { super(m); this.status = status; this.code = code; } }
-const RECOVERABLE_AUTH = new Set(['CSRF_INVALID', 'SESSION_REPLACED']);
+const sessionLost = () => new ApiError('Phiên làm việc đã kết thúc.', 401, 'SESSION_REPLACED');
+async function panelFetch(url, opts) {
+  if (api.accessLost) throw sessionLost();
+  let response;
+  try { response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', ...opts }); }
+  catch { throw new ApiError('Không kết nối được máy chủ. Kiểm tra Apache và MySQL trong XAMPP.', 0); }
+  if (api.accessLost) throw sessionLost();
+  return response;
+}
+async function panelJson(response) {
+  let data;
+  try { data = await response.json(); }
+  catch { throw new ApiError('API không trả về JSON hợp lệ. Kiểm tra Apache/PHP và thử lại.', response.status); }
+  if (api.accessLost) throw sessionLost();
+  if (!response.ok || !data?.ok) {
+    if ((response.status === 401 || response.status === 403) && data?.code !== 'CSRF_INVALID') api.onAuthLost?.(data?.error, response.status);
+    throw new ApiError(data?.error || 'Có lỗi xảy ra.', response.status, data?.code);
+  }
+  return data.data;
+}
 // Đường dẫn API: trang nhân viên đặt window.SZ_API_PATH='../api/staff.php' trước khi nạp module này.
 const API_BASE = window.SZ_API_PATH || '../api/admin.php';
 export const api = {
-  csrf: '', onAuthLost: null,
-  async call(url, opts) {
-    let r;
-    try { r = await fetch(url, { credentials: 'same-origin', cache: 'no-store', ...opts }); }
-    catch { throw new ApiError('Không kết nối được máy chủ. Kiểm tra Apache và MySQL trong XAMPP.', 0); }
-    let j;
-    try { j = await r.json(); }
-    catch { throw new ApiError('PHP chưa hoạt động. Hãy mở trang qua http://localhost/SportZone/admin/admin.html (Apache của XAMPP), không mở trực tiếp file.', r.status); }
-    if (!r.ok || !j.ok) {
-      if ((r.status === 401 || r.status === 403) && !RECOVERABLE_AUTH.has(j.code)) api.onAuthLost?.(j.error, r.status);
-      throw new ApiError(j.error || 'Có lỗi xảy ra.', r.status, j.code);
+  csrf: '', onAuthLost: null, accessLost: false,
+  async call(url, opts) { return panelJson(await panelFetch(url, opts)); },
+  async exportCsv(type, range) {
+    const r = await panelFetch(api.url('export', { type, ...range }), {
+      method: 'POST', headers: { 'X-CSRF-Token': api.csrf },
+    });
+    if (!r.ok) {
+      await panelJson(r);
+      throw new ApiError('Không xuất được CSV.', r.status);
     }
-    return j.data;
+    if (!/^text\/csv(?:\s*;|$)/i.test(r.headers.get('Content-Type') || '')) {
+      throw new ApiError('Máy chủ không trả về tệp CSV hợp lệ.', r.status);
+    }
+    const blob = await r.blob();
+    if (api.accessLost) throw sessionLost();
+    const name = /^attachment;\s*filename="(sportzone-[\w-]+\.csv)"$/i.exec(r.headers.get('Content-Disposition') || '')?.[1];
+    return { blob, name: name || ('sportzone-' + type + '.csv') };
   },
   get(action, params = {}) {
     const q = new URLSearchParams({ action });

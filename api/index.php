@@ -30,10 +30,16 @@ try {
             echo json_encode(['ok'=>true,'data'=>qr_payment($d,account(),$action==='qr_prepare')],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR); exit;
         case 'vnpay_payment':
             echo json_encode(['ok'=>true,'data'=>vnpay_payment($d,account())],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR); exit;
-        case 'order': change_order($d,account()); break;
+        case 'order':
+            $actor=account();
+            throttle('order-action-ip',client_ip(),60,15);
+            throttle('order-action-user','user:' . (int)$actor['user_id'],15,15);
+            change_order($d,$actor);
+            break;
         case 'review': account_review_save($d); break;
         case 'contact': account_contact_send($d); break;
         case 'verify_email':
+            throttle('verify-token-ip',client_ip(),20);
             echo json_encode(['ok'=>true,'data'=>auth_verify_email(strval_input($d,'token',64,64))],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR); exit;
         case 'resend_verification':
             $email=strtolower(strval_input($d,'email',254));
@@ -51,6 +57,7 @@ try {
             auth_request_password_reset($email);
             echo json_encode(['ok'=>true,'data'=>['sent'=>true]],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR); exit;
         case 'reset_password':
+            throttle('reset-token-ip',client_ip(),20);
             $token=strval_input($d,'token',64,64);
             $password=$d['password']??'';
             if(!is_string($password)||strlen($password)<8||strlen($password)>72) fail('Mật khẩu phải có 8–72 byte.');

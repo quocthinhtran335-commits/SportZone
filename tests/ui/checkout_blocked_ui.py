@@ -17,7 +17,7 @@ BAD = dict(variantId=43, qty=1, stock=0, active=True, canBuy=False, purchaseIssu
 def data(rows):
     sub = sum(row['qty'] * row['price'] for row in rows if row['canBuy'])
     shipping = 30000 if 0 < sub < 1000000 else 0
-    return dict(csrf='synthetic', user=dict(id=9, name='Khách thử', role='CUSTOMER'),
+    return dict(csrf='raw-test-csrf', checkoutDraftScope='synthetic-opaque-checkout-scope', user=dict(id=9, name='Khách thử', role='CUSTOMER'),
                 cart=rows, cartFingerprint='fixture-' + str(sub), products=[], categories=[], orders=[],
                 coupon='', totals=dict(sub=sub, shipping=shipping, discount=0, total=sub + shipping),
                 bank=dict(enabled=False), vietqr=dict(enabled=False))
@@ -96,6 +96,8 @@ def stock_changed_after_open(browser):
     form.locator('[name=address]').press('Enter')
     shop.assert_blocked('hết hàng')
     assert len(shop.orders) == 1, shop.orders
+    raw = shop.page.evaluate("sessionStorage.getItem('sportzone.checkout-draft')")
+    assert raw and 'raw-test-csrf' not in raw and 'synthetic-opaque-checkout-scope' in raw
     shop.page.get_by_role('link', name='Sửa giỏ hàng').click()
     shop.page.get_by_role('button', name='Xóa Giày thứ hai size 43').click()
     expect(shop.page.locator('.cart-row')).to_have_count(1)

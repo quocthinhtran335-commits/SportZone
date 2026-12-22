@@ -1,5 +1,6 @@
 // Đăng nhập, đăng ký, xác thực email, đặt lại mật khẩu và hồ sơ cá nhân.
 import { state, $, esc, user, title, empty, field, notify, request, mutate } from './api.js';
+import { clearCheckoutDraft } from './api.js';
 
 export function authNotice() {
   const v = state.params.get('verified'), k = state.params.get('kicked');
@@ -169,7 +170,7 @@ export async function runVerifyEmail() {
 
 // Xử lý nhấp: đăng xuất (chạy trong khối khóa state.busy).
 export const authClickHandlers = {
-  async logout() { await mutate('logout', {}, false); location.href = 'login.html'; },
+  async logout() { await mutate('logout', {}, false); clearCheckoutDraft(); location.href = 'login.html'; },
 };
 
 // Xử lý gửi form: đăng ký, quên/đặt lại mật khẩu, đăng nhập, hồ sơ.

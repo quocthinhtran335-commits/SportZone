@@ -38,6 +38,8 @@ function state(bool $consumeMergeWarning = true): array {
         'slug'
     ) : [];
     return ['publicOffers'=>public_offers($u),
+        'cartLimit'=>['lines'=>CART_MAX_LINES,'units'=>CART_MAX_UNITS],
+        'checkoutDraftScope'=>$u ? hash('sha256', 'sportzone-checkout-draft-v1:' . (int)$u['user_id'] . ':' . $_SESSION['csrf']) : null,
         'csrf'=>$_SESSION['csrf'],'user'=>$u?['id'=>(int)$u['user_id'],'email'=>$u['email'],'name'=>$u['full_name'],'phone'=>$u['phone']??'','address'=>$addr['address_line']??'','role'=>$u['role'],'emailVerified'=>$u['email_verified_at']!==null]:null,'categories'=>categories(),'products'=>catalog(),'cart'=>$cart,'cartFingerprint'=>cart_fingerprint($cart,$code,$t),'wishlist'=>$wish,'coupon'=>$code,'totals'=>$t,'warning'=>$warning,'orders'=>$u?order_list($u):[],'reviews'=>array_map(fn($r)=>['product'=>$r['slug'],'isMine'=>(bool)$r['is_mine'],'name'=>$r['full_name'],'rating'=>(int)$r['rating'],'text'=>$r['comment'],'date'=>str_replace(' ','T',$r['created_at']).'Z'],$reviews),'bank'=>$config['bank'],'vnpay'=>['enabled'=>vnpay_ready(),'sandbox'=>strpos($config['vnpay']['payment_url'],'https://sandbox.')===0],'vietqr'=>['enabled'=>qr_ready(),'automatic'=>$config['vietqr']['provider']==='payos','bankName'=>$config['vietqr']['bank_name']]];
 }
 

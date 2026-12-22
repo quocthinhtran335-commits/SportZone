@@ -1,16 +1,15 @@
 // Giao diện đặt hàng, bản nháp thông tin giao hàng và gửi đơn hàng.
-import { state, esc, request, refresh, user, title, empty, field } from './api.js';
+import { state, esc, request, refresh, user, title, empty, field, checkoutDraftKey as draftKey, clearCheckoutDraft } from './api.js';
 import { requireLogin } from './auth.js';
-import { cartHasBlockers, cartLineIssue, summary, totals, setCheckoutHooks } from './cart.js';
+import { cartHasBlockers, cartLimitIssue, cartLineIssue, summary, totals, setCheckoutHooks } from './cart.js';
 
 export { cartLineIssue, cartHasBlockers };
 
-const draftKey = 'sportzone.checkout-draft';
 const draftLifetime = 30 * 60 * 1000;
 const shippingFields = ['name', 'phone', 'address', 'note'];
 
 function draftScope() {
-  return user()?.id && state.csrf ? `${user().id}:${state.csrf}` : null;
+  return user()?.id && state.data.checkoutDraftScope ? `${user().id}:${state.data.checkoutDraftScope}` : null;
 }
 
 export function rememberCheckoutDraft(data, scope = draftScope()) {
@@ -28,10 +27,6 @@ export function readCheckoutDraft() {
     sessionStorage.removeItem(draftKey);
   } catch { /* Không có bản nháp hợp lệ. */ }
   return null;
-}
-
-function clearCheckoutDraft() {
-  try { sessionStorage.removeItem(draftKey); } catch { /* Không có bản nháp. */ }
 }
 
 function restoreCheckoutDraft(form, data) {
@@ -56,7 +51,8 @@ export function checkout() {
     return title('Thanh toán') + `<section class="panel" aria-labelledby="checkout-blocked">
       <h2 id="checkout-blocked">Cần sửa giỏ hàng trước khi đặt</h2>
       <p>Những dòng sau vẫn còn trong giỏ. Hãy sửa hoặc xóa trước khi xác nhận đơn.</p>
-      <ul>${needsEdit.map(([x, issue]) => `<li><strong>${esc(x.name)} · Size ${esc(x.size)}</strong>: ${esc(issue)}</li>`).join('')}</ul>
+      ${cartLimitIssue() ? `<p>${esc(cartLimitIssue())}</p>` : ''}
+      ${needsEdit.length ? `<ul>${needsEdit.map(([x, issue]) => `<li><strong>${esc(x.name)} · Size ${esc(x.size)}</strong>: ${esc(issue)}</li>`).join('')}</ul>` : ''}
       <a class="btn lime" href="cart.html">Sửa giỏ hàng</a>
     </section>`;
   }
@@ -73,6 +69,7 @@ export function checkout() {
 async function reloadCheckout(data, reason = '') {
   const scope = draftScope();
   const accepted = await refresh(true).catch(() => false);
+  if (!scope || scope !== draftScope()) return;
   if (accepted && cartHasBlockers()) {
     rememberCheckoutDraft(data, scope);
     return; // Trang đã hiện các dòng cần sửa thay cho form xác nhận.

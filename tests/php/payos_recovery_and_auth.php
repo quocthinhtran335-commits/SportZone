@@ -334,6 +334,58 @@ try {
         && (int)one("SELECT COUNT(*) n FROM Order_Tracking WHERE order_id=1001 AND note LIKE 'Tạo yêu cầu hoàn tiền%'")['n'] === 1,
         'refund replays and conflicts have no duplicate refund, audit or tracking writes');
 
+    // Existing flagged links can be reviewed using their original provider identity.
+    $linked = create_payos_order(1005, 'SZ-REC-LINKED', 102, 160000);
+    $link5 = 'payoslinkold00000000000000000005';
+    query("UPDATE QR_Payments SET payment_link_id=?,expires_at='2020-01-01 00:00:00' WHERE payment_id=1005", [$link5]);
+    query("UPDATE Payments SET failure_reason='PayOS cần đối soát: QR quá hạn.' WHERE payment_id=1005");
+    $linkedView = order_detail('SZ-REC-LINKED', $admin)['payments'][0];
+    check($linkedView['can_payos_reconcile'] && !$linkedView['can_reject'], 'flagged linked payment can be looked up but not rejected as an unlinked attempt');
+    $lookupData = [
+        'id' => $link5,
+        'orderCode' => (int)$linked['provider_order_code'],
+        'amount' => 160000,
+        'amountPaid' => 160000,
+        'amountRemaining' => 0,
+        'status' => 'PAID',
+        'transactions' => [[
+            'accountNumber' => $linked['account_no'], 'amount' => 160000, 'reference' => 'TEST-REF-5',
+            'transactionDateTime' => '2026-11-26 11:00:00', 'description' => 'Thanh toan ' . $linked['description'],
+        ]],
+    ];
+    $GLOBALS['payos_http_transport'] = function (string $method, string $path) use (&$lookupData, $linked): array {
+        if ($method !== 'GET' || $path !== '/v2/payment-requests/' . $linked['provider_order_code'] || db()->inTransaction()) {
+            throw new LogicException('Unexpected provider lookup');
+        }
+        return make_lookup($lookupData);
+    };
+    $lookupData['id'] = 'payoslinkother00000000000000005';
+    rejected(fn() => a_payos_reconcile(['paymentId' => 1005], $admin), 409, 'PAYOS_NEEDS_RECONCILIATION', 'lookup does not replace a different saved link');
+    check(one('SELECT payment_link_id FROM QR_Payments WHERE payment_id=1005')['payment_link_id'] === $link5, 'the original linked identity is retained');
+    $lookupData['id'] = $link5;
+    check(a_payos_reconcile(['paymentId' => 1005], $admin)['payments'][0]['payment_status'] === 'SUCCESS', 'verified payment can be reconciled for an already-linked expired QR');
+
+    // Synthetic webhook observations from our fixture account; a mismatched
+    // transfer is preserved for manual review, never treated as revenue.
+    create_payos_order(1006, 'SZ-REC-TRANSFER', 102, 170000);
+    query("UPDATE QR_Payments SET payment_link_id='payoslinkold00000000000000000006' WHERE payment_id=1006");
+    $short = make_webhook(1006, 150000, 'TEST-PARTIAL-6');
+    check(payos_webhook($short) === 'reconcile' && payos_webhook($short) === 'reconcile', 'partial transfer is acknowledged idempotently for reconciliation');
+    $row = one('SELECT payment_status,failure_reason FROM Payments WHERE payment_id=1006');
+    check($row['payment_status'] === 'PENDING' && str_contains($row['failure_reason'], '150000 VND') && str_contains($row['failure_reason'], 'TEST-PARTIAL-6'),
+        'partial transfer records actual amount and reference without marking paid');
+    check(payos_webhook(make_webhook(1006, 170000, 'TEST-MATCH-6')) === 'paid', 'a separately verified matching transfer can still be recorded');
+    $extra = make_webhook(1006, 170000, 'TEST-EXTRA-6');
+    check(payos_webhook($extra) === 'reconcile' && payos_webhook($short) === 'reconcile' && payos_webhook($extra) === 'reconcile',
+        'extra transfer and repeated observations are acknowledged for review');
+    $row = one('SELECT payment_status,transaction_id,failure_reason FROM Payments WHERE payment_id=1006');
+    check($row['payment_status'] === 'SUCCESS' && $row['transaction_id'] === 'payos:TEST-MATCH-6'
+        && str_contains($row['failure_reason'], 'TEST-EXTRA-6'), 'extra transfer does not replace the recorded payment or its review flag');
+    check((int)one("SELECT COUNT(*) n FROM Order_Tracking WHERE order_id=1006 AND note LIKE 'PayOS cần đối soát giao dịch:%'")['n'] === 2,
+        'repeated discrepancy callbacks do not create duplicate tracking');
+    check(in_array('SZ-REC-TRANSFER', array_column(a_reconcile()['checks']['payos_reconcile'], 'order_code'), true),
+        'PayOS discrepancy remains visible in reconciliation after the order is paid');
+
     unset($GLOBALS['payos_http_transport']);
 
     // ── Part B: Password reset token & session revocation ─────────────────────

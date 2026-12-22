@@ -60,7 +60,10 @@ class Reports:
             q = parse_qs(url.query)
             action = q['action'][0]
             if action == 'export':
-                return route.fulfill(headers={'Content-Type': 'text/csv'}, body='fixture only\n')
+                assert route.request.method == 'POST'
+                assert route.request.headers.get('x-csrf-token') == ADMIN['csrf']
+                return route.fulfill(headers={'Content-Type': 'text/csv',
+                    'Content-Disposition': 'attachment; filename="sportzone-fixture.csv"'}, body='fixture only\n')
             assert action in ('me', 'badges'), action
             return route.fulfill(json={'ok': True, 'data': ADMIN if action == 'me' else {}})
         path = (ROOT / url.path.lstrip('/')).resolve()
@@ -102,7 +105,7 @@ class Reports:
         assert self.page.evaluate('pendingReports.map(x => [x.from,x.to])') == [list(d) for d in dates]
 
     def disabled(self, *, busy):
-        assert self.link.get_attribute('href') is None
+        expect(self.link).to_be_disabled()
         expect(self.link).to_have_attribute('aria-disabled', 'true')
         expect(self.page.locator('#rc-body')).to_have_attribute('aria-busy', str(busy).lower())
         expect(self.net).to_have_count(0)
@@ -111,11 +114,8 @@ class Reports:
         expect(self.page.locator('#rc-filters input[name="from"]')).to_have_value(dates[0])
         expect(self.page.locator('#rc-filters input[name="to"]')).to_have_value(dates[1])
         expect(self.net).to_contain_text(amount)
-        href = self.link.get_attribute('href')
-        assert href is not None
-        q = parse_qs(urlsplit(href).query)
-        assert q == {'action': ['export'], 'type': ['cashflow'], 'from': [dates[0]], 'to': [dates[1]]}
-        return q
+        expect(self.link).to_be_enabled()
+        return {'action': ['export'], 'type': ['cashflow'], 'from': [dates[0]], 'to': [dates[1]]}
 
     def done(self):
         assert not self.errors, self.errors
@@ -133,9 +133,13 @@ def late_success(browser):
     app.response(OCT_NOV, net=28)
     app.response((OCT[0], INIT[1]), net=29)
     app.loaded(NOV, '1.100.000')
-    with app.page.expect_download() as download:
-        app.link.click()
-    assert parse_qs(urlsplit(download.value.url).query) == expected
+    with app.page.expect_request(lambda req: 'action=export' in req.url) as sent:
+        with app.page.expect_download() as download:
+            app.link.click()
+    assert parse_qs(urlsplit(sent.value.url).query) == expected
+    assert sent.value.method == 'POST'
+    assert download.value.suggested_filename == 'sportzone-fixture.csv'
+    assert download.value.path().read_text() == 'fixture only\n'
     app.done()
 
 

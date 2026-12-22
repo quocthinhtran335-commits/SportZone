@@ -23,7 +23,7 @@ function clearErr() { errBox.hidden = true; }
 async function me() {
   const r = await fetch('../api/admin.php?action=me', { credentials: 'same-origin', cache: 'no-store' });
   const j = await r.json();
-  if (j.ok) { csrf = j.data.csrf; return j.data.user; }
+  if (r.ok && j?.ok) { csrf = j.data.csrf; return j.data.user; }
   return null;
 }
 
@@ -61,12 +61,23 @@ form.addEventListener('submit', async e => {
   submit.disabled = true; submit.textContent = 'Đang đăng nhập…';
   try {
     if (!csrf) await me();
+    if (!csrf) { showErr('Không lấy được phiên đăng nhập. Vui lòng thử lại.'); return; }
     const r = await fetch('../api/index.php?action=login', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
       body: JSON.stringify({ email, password }),
     });
     const j = await r.json().catch(() => null);
+    if (r.status === 403 && j?.code === 'CSRF_INVALID') {
+      csrf = '';
+      try {
+        const current = await me();
+        const dest = current && destFor(current.role);
+        if (dest) { location.replace(dest); return; }
+      } catch { /* lần bấm tiếp theo sẽ thử lấy token mới */ }
+      showErr('Phiên đăng nhập đã thay đổi. Vui lòng bấm Đăng nhập lại.');
+      return;
+    }
     if (!r.ok || !j || !j.ok) { showErr((j && j.error) || 'Không đăng nhập được. Kiểm tra lại email và mật khẩu.'); return; }
     const u = await me();
     const dest = u && destFor(u.role);

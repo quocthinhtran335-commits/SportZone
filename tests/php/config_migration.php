@@ -199,19 +199,41 @@ try {
             '05_wishlist.sql',
             '06_migrations_and_ops.sql',
             '07_inventory_requests.sql',
+            '08_review_schema.sql',
         ],
-        'migrate_discover finds numbered upgrade SQL files 03..07'
+        'migrate_discover finds numbered upgrade SQL files 03..08'
     );
 
     // So sánh cài mới với nâng cấp DB có dữ liệu nhưng chưa có bảng yêu cầu C09.
     $requestSchema = one('SHOW CREATE TABLE Inventory_Requests')['Create Table'];
     query('DROP TABLE Inventory_Requests');
 
+    // Emulate an existing installation without revision 08, then confirm
+    // upgrading creates the same structures as the fresh installer.
+    $reviewIndexes = query("SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX
+        FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA=DATABASE()
+        AND INDEX_NAME IN ('idx_refund_order','idx_qr_provider_expiry')
+        ORDER BY TABLE_NAME, SEQ_IN_INDEX")->fetchAll();
+    check(count($reviewIndexes) === 4, 'fresh installer creates both new composite indexes');
+    query('ALTER TABLE Refunds ADD INDEX idx_refund_fixture_fk (order_id), DROP INDEX idx_refund_order');
+    query('ALTER TABLE QR_Payments DROP INDEX idx_qr_provider_expiry');
+    query('ALTER TABLE Orders DROP COLUMN checkout_request_fingerprint');
+
     // First run applies all discovered migrations
     $run1 = migrate_run(['mode' => 'apply']);
     check($run1['applied'] === $expectedVersions, 'first migrate_run applies all discovered migrations');
     check($run1['skipped'] === [], 'first migrate_run skips none');
     check(one('SHOW CREATE TABLE Inventory_Requests')['Create Table'] === $requestSchema, 'migration 07 matches the fresh-install Inventory_Requests schema');
+
+    $actualReviewIndexes = query("SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX
+        FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA=DATABASE()
+        AND INDEX_NAME IN ('idx_refund_order','idx_qr_provider_expiry')
+        ORDER BY TABLE_NAME, SEQ_IN_INDEX")->fetchAll();
+    check($actualReviewIndexes === $reviewIndexes, 'migration 08 matches fresh-install index definitions');
+    $fingerprint = one("SELECT IS_NULLABLE, CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='Orders' AND COLUMN_NAME='checkout_request_fingerprint'");
+    check(($fingerprint['IS_NULLABLE'] ?? '') === 'YES'
+        && (int)($fingerprint['CHARACTER_MAXIMUM_LENGTH'] ?? 0) === 64, 'migration 08 adds nullable checkout replay fingerprint');
 
     $recordedRows = query('SELECT version, checksum FROM schema_migrations ORDER BY version ASC')->fetchAll();
     check(array_column($recordedRows, 'version') === $expectedVersions, 'schema_migrations recorded all versions');

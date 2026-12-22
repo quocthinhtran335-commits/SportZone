@@ -32,7 +32,7 @@ function coupon_calc(array $items,string $code,?array $u,bool $lock=false): arra
 }
 
 function coupon_apply(array $d): void {
-    throttle('coupon-ip', client_ip(), 120, 15);
+    throttle('coupon-ip', client_ip(), 60, 15);
     $u=account(false);
     if ($u) {
         $actor = 'user:' . (int)$u['user_id'];
@@ -41,5 +41,15 @@ function coupon_apply(array $d): void {
         $actor = 'guest:' . $_SESSION['coupon_guest_token'];
     }
     throttle('coupon-actor', $actor, 20, 15);
-    $code=strtoupper(strval_input($d,'code',50,0)); coupon_calc(cart_rows($u),$code,$u); $_SESSION['coupon']=$code;
+    global $config;
+    $code=strtoupper(strval_input($d,'code',50,0));
+    try {
+        coupon_calc(cart_rows($u),$code,$u);
+    } catch (CouponUnavailable $e) {
+        $public = array_map(static fn($v): string => strtoupper(trim($v)), explode(',', (string)($config['public_coupon_codes']??'')));
+        // Chỉ tiết lộ lý do cụ thể cho mã đã công khai của cửa hàng.
+        if (!in_array($code,$public,true)) throw new CouponUnavailable('Không thể áp dụng mã giảm giá này cho giỏ hàng.');
+        throw $e;
+    }
+    $_SESSION['coupon']=$code;
 }

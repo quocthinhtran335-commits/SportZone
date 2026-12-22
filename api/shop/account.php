@@ -22,6 +22,7 @@ function account_login(array $d): void {
     $emailIp=$email.'|'.$ip;
     throttle('auth-ip',$ip,60);
     throttle('auth-email-ip',$emailIp,10);
+    throttle('auth-email',$email,25);
     $u=one('SELECT * FROM Users WHERE email=?',[$email]);
     // Chuỗi bcrypt giả, không gắn với tài khoản. Dùng cùng cost mặc định
     // với mật khẩu mới trên bản PHP hiện tại (10 trước PHP 8.4, 12 từ PHP 8.4).
@@ -29,10 +30,38 @@ function account_login(array $d): void {
     $verified = password_verify($password, $hash);
     if (!$u || !$verified || $u['status'] !== 'ACTIVE') fail('Email hoặc mật khẩu không đúng, hoặc tài khoản bị khóa.',401);
     if($u['email_verified_at']===null) fail('Tài khoản chưa xác thực email. Hãy mở liên kết trong email xác thực hoặc gửi lại email xác thực.',403,'EMAIL_UNVERIFIED');
+    // An admin update or reset may have revoked this login since the password
+    // check. Issue the session under the same user lock as those operations.
+    $sessionBefore = $_SESSION ?? [];
+    try {
+        transaction(function () use ($u, $sessionBefore) {
+            // transaction() may rerun the closure after an InnoDB deadlock.
+            $_SESSION = $sessionBefore;
+            $fresh = one('SELECT role,status,password_hash,email_verified_at FROM Users WHERE user_id=? FOR UPDATE', [$u['user_id']]);
+            if (!$fresh || $fresh['role'] !== $u['role'] || $fresh['status'] !== 'ACTIVE'
+                || !hash_equals($u['password_hash'], $fresh['password_hash'])) {
+                fail('Thông tin tài khoản đã thay đổi. Vui lòng đăng nhập lại.', 401);
+            }
+            if ($fresh['email_verified_at'] === null) fail('Tài khoản chưa xác thực email.', 403, 'EMAIL_UNVERIFIED');
+            merge_guest($u);
+            session_issue($u);
+        });
+    } catch (Throwable $e) {
+        $_SESSION = $sessionBefore;
+        throw $e;
+    }
+    if (!session_regenerate_id(true)) {
+        $issuedToken = $_SESSION['sid'];
+        $_SESSION = $sessionBefore;
+        session_revoke((int)$u['user_id'], $issuedToken);
+        fail('Không tạo được phiên đăng nhập. Vui lòng thử lại.', 503);
+    }
+    $_SESSION['uid'] = (int)$u['user_id'];
+    $_SESSION['auth_stamp'] = hash('sha256', $u['password_hash']);
+    $_SESSION['csrf'] = bin2hex(random_bytes(32));
+    $_SESSION['coupon'] = '';
     throttle_clear('auth-email-ip',$emailIp);
-    merge_guest($u);
-    session_regenerate_id(true); $_SESSION['uid']=(int)$u['user_id']; $_SESSION['auth_stamp']=hash('sha256',$u['password_hash']); $_SESSION['csrf']=bin2hex(random_bytes(32)); $_SESSION['coupon']='';
-    session_issue($u);
+    throttle_clear('auth-email',$email);
 }
 
 function account_profile_update(array $d): void {

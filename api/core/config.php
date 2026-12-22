@@ -10,7 +10,7 @@ $config = [
     'app_url' => rtrim(getenv('APP_URL') ?: 'http://localhost/SportZone', '/'),
     // Chỉ quảng bá các mã công khai này. Đặt chuỗi rỗng trong config.local.php để tắt.
     'public_coupon_codes' => 'SPORT10,FREESHIP',
-    // Chỉ liệt kê IP của reverse proxy trực tiếp chuyển tiếp HTTPS.
+    // Chỉ liệt kê IP chính xác của reverse proxy tin cậy (không dùng CIDR).
     'trusted_proxies' => [],
     'gemini_api_key' => getenv('GEMINI_API_KEY') ?: '',
     // Chỉ bật sau khi đã nhập tài khoản ngân hàng của cửa hàng.
@@ -26,7 +26,7 @@ $config = [
         'client_id' => getenv('PAYOS_CLIENT_ID') ?: '',
         'api_key' => getenv('PAYOS_API_KEY') ?: '',
         'checksum_key' => getenv('PAYOS_CHECKSUM_KEY') ?: '',
-        'return_url' => getenv('PAYOS_RETURN_URL') ?: 'http://localhost/SportZone/user/payment.php',
+        'return_url' => getenv('PAYOS_RETURN_URL') ?: 'http://localhost/SportZone/user/payment.html',
     ],
 
     'mail' => [
@@ -60,6 +60,32 @@ $config = [
     ],
 ];
 
+if (!function_exists('config_ip_address')) {
+    // A canonical key also maps IPv4-mapped IPv6 to the same IPv4 bucket.
+    function config_ip_address($value): ?string {
+        if (!is_string($value) || filter_var($value, FILTER_VALIDATE_IP) === false) return null;
+        $packed = inet_pton($value);
+        if ($packed === false) return null;
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === str_repeat(chr(0), 10) . chr(255) . chr(255)) {
+            $packed = substr($packed, 12);
+        }
+        return inet_ntop($packed) ?: null;
+    }
+}
+
+if (!function_exists('config_trusted_proxy_ips')) {
+    function config_trusted_proxy_ips(array $cfg): array {
+        $proxies = $cfg['trusted_proxies'] ?? [];
+        if (!is_array($proxies)) return [];
+        $ips = [];
+        foreach ($proxies as $proxy) {
+            $ip = config_ip_address($proxy);
+            if ($ip !== null) $ips[$ip] = true;
+        }
+        return $ips;
+    }
+}
+
 if (!function_exists('config_is_https_request')) {
     function config_is_https_request(array $cfg = []): bool {
         $https = $_SERVER['HTTPS'] ?? '';
@@ -69,19 +95,10 @@ if (!function_exists('config_is_https_request')) {
         if ((int)($_SERVER['SERVER_PORT'] ?? 0) === 443) {
             return true;
         }
-        $proxies = $cfg['trusted_proxies'] ?? [];
-        $remote = $_SERVER['REMOTE_ADDR'] ?? '';
-        if (!is_array($proxies) || !is_string($remote) || !filter_var($remote, FILTER_VALIDATE_IP)) {
-            return false;
-        }
-        $address = inet_pton($remote);
-        foreach ($proxies as $proxy) {
-            if (is_string($proxy) && filter_var($proxy, FILTER_VALIDATE_IP) && inet_pton($proxy) === $address) {
-                // Require the immediate proxy to replace this header with one value.
-                return strtolower(trim((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))) === 'https';
-            }
-        }
-        return false;
+        $remote = config_ip_address($_SERVER['REMOTE_ADDR'] ?? null);
+        if ($remote === null || !isset(config_trusted_proxy_ips($cfg)[$remote])) return false;
+        // The immediate proxy must overwrite this header with one value.
+        return strtolower(trim((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))) === 'https';
     }
 }
 

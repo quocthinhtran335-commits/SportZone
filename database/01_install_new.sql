@@ -200,6 +200,7 @@ CREATE TABLE `Orders` (
     `order_id` BIGINT AUTO_INCREMENT PRIMARY KEY,
     `order_code` VARCHAR(40) NOT NULL UNIQUE,
     `checkout_key` VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+    `checkout_request_fingerprint` CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
     `user_id` INT NOT NULL,
     `coupon_id` INT,
     `coupon_code_snapshot` VARCHAR(50),
@@ -308,6 +309,7 @@ CREATE TABLE IF NOT EXISTS QR_Payments (
     checkout_url VARCHAR(1000),
     expires_at DATETIME,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_qr_provider_expiry (provider, expires_at),
     CONSTRAINT fk_qr_payment FOREIGN KEY (payment_id) REFERENCES Payments(payment_id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -401,6 +403,7 @@ CREATE TABLE `Refunds` (
     `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY `uq_payment_refund_reference` (`payment_id`,`provider_refund_id`),
     KEY `idx_refund_date` (`status`,`refunded_at`),
+    KEY `idx_refund_order` (`order_id`,`status`),
     CONSTRAINT `chk_refund_money` CHECK (`amount` > 0),
     CONSTRAINT `chk_refund_time` CHECK (`status` <> 'SUCCESS' OR `refunded_at` IS NOT NULL),
     CONSTRAINT `fk_refund_payment` FOREIGN KEY (`payment_id`,`order_id`) REFERENCES `Payments` (`payment_id`,`order_id`) ON DELETE RESTRICT,
@@ -552,7 +555,6 @@ INSERT INTO Brands (name,slug) VALUES ('New Balance','new-balance') ON DUPLICATE
 INSERT INTO Brands (name,slug) VALUES ('Adidas','adidas') ON DUPLICATE KEY UPDATE name=VALUES(name);
 INSERT INTO Brands (name,slug) VALUES ('Nike','nike') ON DUPLICATE KEY UPDATE name=VALUES(name);
 INSERT INTO Brands (name,slug) VALUES ('Under Armour','under-armour') ON DUPLICATE KEY UPDATE name=VALUES(name);
-INSERT INTO Brands (name,slug) VALUES ('adidas','adidas') ON DUPLICATE KEY UPDATE name=VALUES(name);
 INSERT INTO Brands (name,slug) VALUES ('PUMA','puma') ON DUPLICATE KEY UPDATE name=VALUES(name);
 INSERT INTO Brands (name,slug) VALUES ('Yonex','yonex') ON DUPLICATE KEY UPDATE name=VALUES(name);
 INSERT INTO Brands (name,slug) VALUES ('Kamito','kamito') ON DUPLICATE KEY UPDATE name=VALUES(name);

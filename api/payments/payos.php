@@ -72,6 +72,33 @@ function payos_cancel_link_best_effort(array $qr): void {
     }
 }
 
+const PAYOS_TRANSFER_ISSUE = 'PayOS cần đối soát giao dịch: ';
+
+function payos_has_transfer_issue(array $p): bool {
+    return str_starts_with((string)($p['failure_reason'] ?? ''), PAYOS_TRANSFER_ISSUE);
+}
+
+function payos_needs_reconciliation(array $p): bool {
+    return payos_has_transfer_issue($p) || str_starts_with((string)($p['failure_reason'] ?? ''), 'PayOS cần đối soát:');
+}
+
+// The caller holds the order/payment locks. Keep each distinct, identity-verified
+// provider observation in history, even if a valid payment is recorded later.
+function payos_flag_transfer_in_tx(array $o, array $p, string $detail, int $amount, string $ref, string $date): string {
+    $reason = PAYOS_TRANSFER_ISSUE . 'Thanh toán #' . (int)$p['payment_id'] . '. ' . $detail . ' Số tiền: ' . $amount . ' VND. Mã giao dịch: ' . $ref . '. Thời điểm: ' . $date . '.';
+    if (!one('SELECT 1 FROM Order_Tracking WHERE order_id=? AND note=? LIMIT 1', [$o['order_id'], $reason])) {
+        query('UPDATE Payments SET failure_reason=?,updated_at=UTC_TIMESTAMP() WHERE payment_id=?', [$reason, $p['payment_id']]);
+        query('INSERT INTO Order_Tracking (order_id,status_update,note) VALUES (?,?,?)', [$o['order_id'], $o['order_status'], $reason]);
+    }
+    return 'reconcile';
+}
+
+function payos_payment_time(string $date): ?DateTimeImmutable {
+    if (!preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/D', $date)) return null;
+    $paid = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $date, new DateTimeZone('Asia/Ho_Chi_Minh'));
+    return $paid && $paid->format('Y-m-d H:i:s') === $date ? $paid : null;
+}
+
 function payos_mark_paid_in_tx(array $o, array $p, string $ref, string $date, string $notePrefix = 'PayOS xác nhận đã nhận tiền VietQR.'): string {
     if (!preg_match('/^[A-Za-z0-9._\/-]{1,120}$/D', $ref)) fail('Invalid transaction reference', 422);
     $transactionId = 'payos:' . $ref;
@@ -82,10 +109,11 @@ function payos_mark_paid_in_tx(array $o, array $p, string $ref, string $date, st
     if (one("SELECT payment_id FROM Payments WHERE (payment_method='BANK_TRANSFER' AND transaction_id=?) OR (order_id=? AND payment_status='SUCCESS')", [$transactionId, $o['order_id']])) {
         fail('Transaction already recorded', 409);
     }
-    $paid = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $date, new DateTimeZone('Asia/Ho_Chi_Minh'));
-    if (!$paid || $paid->format('Y-m-d H:i:s') !== $date) fail('Invalid transaction date', 422);
-    query("UPDATE Payments SET payment_status='SUCCESS',paid_at=?,transaction_id=?,failure_reason=NULL WHERE payment_id=?", [
-        $paid->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s'), $transactionId, $p['payment_id'],
+    $paid = payos_payment_time($date);
+    if (!$paid) fail('Invalid transaction date', 422);
+    query("UPDATE Payments SET payment_status='SUCCESS',paid_at=?,transaction_id=?,failure_reason=? WHERE payment_id=?", [
+        $paid->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s'), $transactionId,
+        payos_has_transfer_issue($p) ? $p['failure_reason'] : null, $p['payment_id'],
     ]);
     $note = $notePrefix . ' Mã giao dịch: ' . $ref . '.';
     if (in_array($o['order_status'], ['CANCELLED', 'RETURNED'], true)) {
@@ -102,6 +130,7 @@ function payos_mark_paid_in_tx(array $o, array $p, string $ref, string $date, st
 }
 
 function payos_flag_reconciliation_in_tx(array $order, array $payment, array $qr, string $detail): void {
+    if (payos_has_transfer_issue($payment)) return;
     $reason = mb_substr('PayOS cần đối soát: ' . $detail, 0, 500, 'UTF-8');
     query('UPDATE Payments SET failure_reason=?,updated_at=UTC_TIMESTAMP() WHERE payment_id=?', [$reason, $payment['payment_id']]);
     if (($payment['failure_reason'] ?? '') !== $reason) {
@@ -173,7 +202,7 @@ function payos_expiry_decision(array $order, array $payment, array $qr, array $f
     $paid = qr_amount($d['amountPaid'] ?? null);
     $remaining = qr_amount($d['amountRemaining'] ?? null);
     if (in_array($status, ['CANCELLED', 'EXPIRED'], true) && $qr['payment_link_id'] === $id
-        && $paid === 0 && $remaining === $amount && $d['transactions'] === []) {
+        && !payos_has_transfer_issue($payment) && $paid === 0 && $remaining === $amount && $d['transactions'] === []) {
         return ['cancel', 'PayOS xác nhận liên kết đã đóng và chưa thu tiền.'];
     }
     if ($status === 'PAID' && $paid === $amount && $remaining === 0 && count($d['transactions']) === 1
@@ -208,6 +237,11 @@ function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array
     $linkId = $d['id'] ?? ($d['paymentLinkId'] ?? null);
     if (!is_string($linkId) || !preg_match('/^[a-zA-Z0-9-]{16,100}$/D', $linkId)) {
         payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Thiếu mã liên kết PayOS hợp lệ khi tra cứu.');
+        return $unverifiedMsg;
+    }
+    if ((!empty($qr['payment_link_id']) && $qr['payment_link_id'] !== $linkId)
+        || (isset($d['paymentLinkId']) && $d['paymentLinkId'] !== $linkId)) {
+        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Mã liên kết PayOS khi tra cứu không khớp mã đã lưu.');
         return $unverifiedMsg;
     }
     if (one('SELECT payment_id FROM QR_Payments WHERE payment_link_id=? AND payment_id<>?', [$linkId, $payment['payment_id']])) {
@@ -255,6 +289,8 @@ function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array
     }
     // Case 2 — Verified PENDING link with full recipient & QR evidence
     if ($status === 'PENDING'
+        && (empty($qr['payment_link_id']) || (empty($qr['expires_at']) || strtotime($qr['expires_at'] . ' UTC') > time()))
+        && !payos_has_transfer_issue($payment)
         && ($d['bin'] ?? '') === $qr['bank_id']
         && ($d['accountNumber'] ?? '') === $qr['account_no']
         && is_string($d['qrCode'] ?? null) && strlen($d['qrCode']) >= 20 && strlen($d['qrCode']) <= 4000
@@ -327,6 +363,7 @@ function payos_webhook(array $payload): string {
     $first = one("SELECT q.payment_id,p.order_id FROM QR_Payments q JOIN Payments p ON p.payment_id=q.payment_id WHERE q.provider_order_code=? AND q.provider='PAYOS'", [$code]);
     // Acknowledge signed registration probes / unrelated payments; never create an order.
     if (!$first) return 'ignored';
+    if ($amount < 1) fail('Invalid payment data', 422);
     return transaction(function () use ($d, $amount, $first) {
         $o = one('SELECT * FROM Orders WHERE order_id=? FOR UPDATE', [$first['order_id']]);
         $p = one('SELECT * FROM Payments WHERE payment_id=? FOR UPDATE', [$first['payment_id']]);
@@ -334,11 +371,17 @@ function payos_webhook(array $payload): string {
         if (!$q['payment_link_id']) fail('Payment link not ready; retry webhook', 409);
         if (!is_string($d['paymentLinkId'] ?? null) || !hash_equals($q['payment_link_id'], $d['paymentLinkId'])
             || ($d['accountNumber'] ?? '') !== $q['account_no']) fail('Payment identity mismatch', 422);
-        if ($amount !== qr_amount($p['amount']) || $amount !== qr_amount($o['final_amount'])) fail('Payment amount mismatch', 422);
         $ref = $d['reference'] ?? null;
-        if (!is_string($ref)) fail('Invalid transaction reference', 422);
+        if (!is_string($ref) || !preg_match('/^[A-Za-z0-9._\/-]{1,120}$/D', $ref)) fail('Invalid transaction reference', 422);
         $date = $d['transactionDateTime'] ?? null;
-        if (!is_string($date)) fail('Invalid transaction date', 422);
+        if (!is_string($date) || !payos_payment_time($date)) fail('Invalid transaction date', 422);
+
+        if ($amount !== qr_amount($p['amount']) || $amount !== qr_amount($o['final_amount'])) {
+            return payos_flag_transfer_in_tx($o, $p, 'Số tiền thực nhận không khớp đơn hàng.', $amount, $ref, $date);
+        }
+        if ($p['payment_status'] === 'SUCCESS' && $p['transaction_id'] !== 'payos:' . $ref) {
+            return payos_flag_transfer_in_tx($o, $p, 'Giao dịch đến sau khi đã ghi nhận khoản thu khác.', $amount, $ref, $date);
+        }
         return payos_mark_paid_in_tx($o, $p, $ref, $date);
     });
 }

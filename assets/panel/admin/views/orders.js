@@ -1,6 +1,6 @@
 // Chức năng 14 — Đơn hàng và thanh toán. Thao tác chi tiết nằm trong ngăn bên (order-detail.js).
 import { api, html, mount, $, toast, confirmBox, openDialog, textarea, money, num, dt, vnToday, table, pager, tabs, field, select, badge, orderBadge, payBadge, shipBadge, METHOD_LABEL, ORDER_LABEL, PAY_LABEL, SHIP_LABEL } from '../../shared/core.js';
-import { loadRegion, exportLink } from '../../shared/load-region.js';
+import { loadRegion, exportButton } from '../../shared/load-region.js';
 import { openOrder } from './order-detail.js';
 
 const STATUS_TABS = ['', 'PENDING', 'PROCESSING', 'SHIPPING', 'DELIVERED', 'CANCELLED', 'RETURNED'];
@@ -30,11 +30,11 @@ export default {
         ${field('Từ ngày', 'from', { type: 'date', value: st.from, attrs: `max="${vnToday()}"` })}
         ${field('Đến ngày', 'to', { type: 'date', value: st.to, attrs: `max="${vnToday()}"` })}</div>
         <div class="filters" style="margin-bottom:12px"><span class="muted small">Xuất dữ liệu (khoảng ngày bên trên, mặc định 30 ngày gần nhất, tối đa 366 ngày):</span>
-        <a class="btn sm" id="od-csv-o" role="link" aria-disabled="true" download>Đơn hàng theo ngày tạo (CSV)</a><a class="btn sm" id="od-csv-p" role="link" aria-disabled="true" download>Thanh toán theo ngày thu (CSV)</a></div>`);
+        <button type="button" class="btn sm" id="od-csv-o" aria-disabled="true" disabled>Đơn hàng theo ngày tạo (CSV)</button><button type="button" class="btn sm" id="od-csv-p" aria-disabled="true" disabled>Thanh toán theo ngày thu (CSV)</button></div>`);
     }
     function csv(range) {
-      exportLink($('#od-csv-o', root), 'orders', range);
-      exportLink($('#od-csv-p', root), 'payments', range);
+      exportButton($('#od-csv-o', root), 'orders', range);
+      exportButton($('#od-csv-p', root), 'payments', range);
     }
     const loadReturns = loadRegion($('#od-returns', root), 'returns', drawReturns);
     function drawReturns({ rows }) {

@@ -84,6 +84,22 @@ function backup_verify(string $path, bool $gzip, int $rawBytes, string $digest):
     return $size;
 }
 
+function backup_require_private_permissions(string $path): void {
+    if (PHP_OS_FAMILY === 'Windows') {
+        // PHP chmod does not enforce POSIX modes here. Secure the Windows
+        // user/temp and backup directories with appropriate OS ACLs.
+        return;
+    }
+    if (!@chmod($path, 0600)) {
+        throw new RuntimeException('Cannot restrict permissions on a backup temporary file.');
+    }
+    clearstatcache(true, $path);
+    $mode = @fileperms($path);
+    if ($mode === false || ($mode & 0777) !== 0600) {
+        throw new RuntimeException('Cannot verify private backup temporary file permissions.');
+    }
+}
+
 $keepDays = 14;
 foreach (array_slice($argv ?? [], 1) as $arg) {
     if (strpos($arg, '--keep-days=') === 0) {
@@ -114,8 +130,8 @@ $dbName = (string)($config['db_name'] ?? 'sports_shop_db');
 $dbUser = (string)($config['db_user'] ?? 'root');
 $dbPass = (string)($config['db_password'] ?? '');
 
-if ($dbName === '') {
-    fwrite(STDERR, "Error: database name is empty.\n");
+if ($dbName === '' || str_starts_with($dbName, '-') || preg_match('/[\r\n\x00]/', $dbName)) {
+    fwrite(STDERR, "Error: invalid database name.\n");
     exit(1);
 }
 
@@ -144,7 +160,7 @@ $outHandle = null;
 $partPath = null;
 
 try {
-    @chmod($defaultsFile, 0600);
+    backup_require_private_permissions($defaultsFile);
     $filename = $safeDbName . '_' . gmdate('Ymd_His') . '_' . bin2hex(random_bytes(12))
         . ($useGzip ? '.sql.gz' : '.sql');
     $outPath = $realBackupDir . DIRECTORY_SEPARATOR . $filename;
@@ -164,6 +180,7 @@ try {
         '--routines',
         '--triggers',
         '--default-character-set=utf8mb4',
+        '--',
         $dbName,
     ];
 
@@ -179,7 +196,7 @@ try {
         throw new RuntimeException('Cannot create exclusive backup temporary file.');
     }
     $partPath = $outPath . '.part';
-    @chmod($partPath, 0600);
+    backup_require_private_permissions($partPath);
     $encoder = $useGzip ? deflate_init(ZLIB_ENCODING_GZIP, ['level' => 9]) : null;
     if ($encoder === false) {
         throw new RuntimeException('Cannot initialize gzip backup stream.');

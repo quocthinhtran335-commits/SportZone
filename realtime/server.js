@@ -7,6 +7,9 @@ const WebSocket = require('ws');
 const { WebSocketServer } = WebSocket;
 const DEFAULT_MAX_CLIENTS = 256;
 const DEFAULT_HEARTBEAT_MS = 30000;
+const DEFAULT_MAX_CLIENTS_PER_PEER = 64;
+const MAX_BUFFERED_BYTES = 64 * 1024;
+const SHUTDOWN_GRACE_MS = 1000;
 
 function boundedInteger(value, fallback, min, max, name) {
   const number = value == null ? fallback : Number(value);
@@ -64,6 +67,8 @@ function readConfig() {
     token: process.env.SPORTZONE_REALTIME_TOKEN || fileConfig.token || '',
     maxClients: boundedInteger(process.env.SPORTZONE_REALTIME_MAX_CLIENTS ?? fileConfig.maxClients,
       DEFAULT_MAX_CLIENTS, 1, 10000, 'maxClients'),
+    maxClientsPerPeer: boundedInteger(process.env.SPORTZONE_REALTIME_MAX_CLIENTS_PER_PEER ?? fileConfig.maxClientsPerPeer,
+      DEFAULT_MAX_CLIENTS_PER_PEER, 1, 10000, 'maxClientsPerPeer'),
     heartbeatMs: boundedInteger(process.env.SPORTZONE_REALTIME_HEARTBEAT_MS ?? fileConfig.heartbeatMs,
       DEFAULT_HEARTBEAT_MS, 100, 300000, 'heartbeatMs'),
     allowedOrigins: Array.isArray(origins) ? origins : ['http://localhost', 'http://127.0.0.1'],
@@ -78,21 +83,35 @@ function readRequestBody(request, limit = 8192) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let bytes = 0;
-    let tooLarge = false;
+    let settled = false;
+    const rejectOnce = error => {
+      if (settled) return;
+      settled = true;
+      chunks.length = 0;
+      reject(error);
+    };
+    const disconnected = () => rejectOnce(new Error('request ended before body completed'));
     request.on('data', chunk => {
-      if (tooLarge) return;
+      if (settled) return;
       bytes += Buffer.byteLength(chunk);
       if (bytes > limit) {
-        tooLarge = true;
-        chunks.length = 0;
         // Leave the socket alive long enough for the caller to return HTTP 413.
-        reject(Object.assign(new Error('request too large'), { statusCode: 413 }));
+        rejectOnce(Object.assign(new Error('request too large'), { statusCode: 413 }));
         return;
       }
       chunks.push(chunk);
     });
-    request.on('end', () => { if (!tooLarge) resolve(Buffer.concat(chunks, bytes).toString('utf8')); });
-    request.on('error', reject);
+    request.once('end', () => {
+      if (settled) return;
+      settled = true;
+      const body = Buffer.concat(chunks, bytes).toString('utf8');
+      chunks.length = 0;
+      resolve(body);
+    });
+    request.once('aborted', disconnected);
+    request.once('close', disconnected);
+    request.on('error', rejectOnce);
+    if (request.destroyed) disconnected();
   });
 }
 
@@ -119,8 +138,18 @@ function createRealtimeServer(config) {
   }
 
   const maxClients = boundedInteger(config?.maxClients, DEFAULT_MAX_CLIENTS, 1, 10000, 'maxClients');
+  const maxClientsPerPeer = boundedInteger(config?.maxClientsPerPeer, DEFAULT_MAX_CLIENTS_PER_PEER,
+    1, 10000, 'maxClientsPerPeer');
   const heartbeatMs = boundedInteger(config?.heartbeatMs, DEFAULT_HEARTBEAT_MS, 100, 300000, 'heartbeatMs');
   const clients = new Set();
+  const clientsByPeer = new Map();
+  const sockets = new Set();
+  let closing = false;
+  let shutdownResult = null;
+
+  // The relay is loopback-only. In a proxied deployment the peer is generally
+  // the reverse proxy, not a browser. Never trust a forwarded address here.
+  const peerKey = address => String(address || '').replace(/^::ffff:/i, '');
   const awaitingPong = new WeakSet();
   const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 4096 });
 
@@ -134,12 +163,19 @@ function createRealtimeServer(config) {
     const payload = JSON.stringify(message);
     for (const client of clients) {
       if (client.readyState === WebSocket.OPEN) {
-        try { client.send(payload); } catch { client.terminate(); }
+        if (client.bufferedAmount + Buffer.byteLength(payload) > MAX_BUFFERED_BYTES) {
+          client.terminate();
+          continue;
+        }
+        try { client.send(payload, error => { if (error) client.terminate(); }); }
+        catch { client.terminate(); }
       }
     }
   }
 
-  const server = http.createServer(async (request, response) => {
+  const server = http.createServer({
+    headersTimeout: 10000, requestTimeout: 15000, connectionsCheckingInterval: 1000,
+  }, async (request, response) => {
     if (request.method !== 'POST' || request.url !== '/internal/publish') {
       response.writeHead(404, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ ok: false, error: 'Not found' }));
@@ -167,7 +203,7 @@ function createRealtimeServer(config) {
       response.writeHead(202, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       response.end(JSON.stringify({ ok: true }));
     } catch (error) {
-      if (response.destroyed) return;
+      if (request.aborted || response.destroyed || response.writableEnded) return;
       const status = error.statusCode || 400;
       const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
       if (status === 413) headers.Connection = 'close';
@@ -176,7 +212,13 @@ function createRealtimeServer(config) {
     }
   });
 
+  server.on('connection', socket => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
+
   server.on('upgrade', (request, socket, head) => {
+    socket.on('error', () => socket.destroy());
     let pathname;
     try { pathname = new URL(request.url, `http://${request.headers.host || 'localhost'}`).pathname; }
     catch { socket.destroy(); return; }
@@ -192,7 +234,8 @@ function createRealtimeServer(config) {
       return;
     }
 
-    if (clients.size >= maxClients) {
+    const peer = peerKey(socket.remoteAddress);
+    if (closing || clients.size >= maxClients || (clientsByPeer.get(peer) || 0) >= maxClientsPerPeer) {
       socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }
@@ -202,11 +245,20 @@ function createRealtimeServer(config) {
     });
   });
 
-  webSocketServer.on('connection', client => {
+  webSocketServer.on('connection', (client, request) => {
+    const peer = peerKey(request.socket.remoteAddress);
     clients.add(client);
+    clientsByPeer.set(peer, (clientsByPeer.get(peer) || 0) + 1);
     client.on('pong', () => awaitingPong.delete(client));
-    client.on('close', () => clients.delete(client));
+    client.once('close', () => {
+      clients.delete(client);
+      const remaining = (clientsByPeer.get(peer) || 1) - 1;
+      if (remaining > 0) clientsByPeer.set(peer, remaining);
+      else clientsByPeer.delete(peer);
+    });
     client.on('error', () => client.terminate());
+    // Browsers may receive notifications but never publish to this channel.
+    client.on('message', () => client.terminate());
   });
 
   const heartbeat = setInterval(() => {
@@ -215,7 +267,8 @@ function createRealtimeServer(config) {
         client.terminate();
       } else if (client.readyState === WebSocket.OPEN) {
         awaitingPong.add(client);
-        client.ping();
+        try { client.ping(undefined, false, error => { if (error) client.terminate(); }); }
+        catch { client.terminate(); }
       }
     }
   }, heartbeatMs);
@@ -223,10 +276,28 @@ function createRealtimeServer(config) {
   webSocketServer.on('close', () => clearInterval(heartbeat));
 
   function shutdown(callback) {
-    clearInterval(heartbeat);
-    for (const client of clients) client.close(1001, 'server shutdown');
-    webSocketServer.close();
-    server.close(callback);
+    if (!shutdownResult) {
+      shutdownResult = new Promise(resolve => {
+        closing = true;
+        clearInterval(heartbeat);
+        const force = setTimeout(() => {
+          for (const client of clients) client.terminate();
+          server.closeAllConnections?.();
+          for (const socket of sockets) socket.destroy();
+        }, SHUTDOWN_GRACE_MS);
+        force.unref();
+        const closeWebSockets = new Promise(done => webSocketServer.close(done));
+        const closeHttp = new Promise(done => server.close(done));
+        server.closeIdleConnections?.();
+        for (const client of clients) {
+          try { client.close(1001, 'server shutdown'); }
+          catch { client.terminate(); }
+        }
+        Promise.all([closeWebSockets, closeHttp]).then(() => { clearTimeout(force); resolve(); });
+      });
+    }
+    if (callback) shutdownResult.then(callback);
+    return shutdownResult;
   }
 
   return { server, webSocketServer, clients, allowedOrigins, host, port, shutdown };
@@ -245,6 +316,7 @@ if (require.main === module) {
 
 module.exports = {
   readConfig,
+  readRequestBody,
   createRealtimeServer,
   normalizeOrigin,
   isLoopbackHost,

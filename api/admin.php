@@ -42,13 +42,21 @@ try {
     $admin = admin(); // 401 nếu chưa đăng nhập, 403 nếu không phải ADMIN
 
     if ($method === 'GET') {
-        if ($action === 'export') a_export($admin);
+        if ($action === 'export') {
+            header('Allow: POST');
+            fail('Xuất CSV chỉ hỗ trợ POST.', 405);
+        }
         if (!isset(ADMIN_GET[$action])) fail('Chức năng không tồn tại.', 404);
         out(call_user_func(ADMIN_GET[$action], $admin));
     }
     if ($method !== 'POST') fail('Phương thức không được hỗ trợ.', 405);
-    if (!isset(ADMIN_POST[$action])) fail('Chức năng không tồn tại.', 404);
+    if ($action !== 'export' && !isset(ADMIN_POST[$action])) fail('Chức năng không tồn tại.', 404);
     if (!hash_equals($_SESSION['csrf'], $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '')) fail('Phiên làm việc thay đổi. Vui lòng tải lại trang.', 403, 'CSRF_INVALID');
+    if ($action === 'export') {
+        // Áp dụng sau khi kiểm tra vai trò và CSRF; giữ truy vấn và audit trong a_export().
+        throttle('admin-csv-export', (string)$admin['user_id'], 10, 15);
+        a_export($admin);
+    }
     $data = [];
     if ($action === 'image_upload') {
         // PHP parses multipart before this script. The web server must cap the entire upload.

@@ -5,6 +5,9 @@ if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 require_once __DIR__ . '/../../api/core/bootstrap.php';
 require_once __DIR__ . '/../../api/core/realtime.php';
 require_once __DIR__ . '/../../api/shop.php';
+require_once __DIR__ . '/../../api/admin/lib.php';
+require_once __DIR__ . '/../../api/admin/orders-actions.php';
+require_once __DIR__ . '/../../api/admin/orders-read.php';
 
 function p4_check(bool $ok, string $label): void {
     if (!$ok) throw new RuntimeException('FAIL: ' . $label);
@@ -43,8 +46,11 @@ try {
     session_issue($u);
     $config['bank']['enabled'] = true;
     query('INSERT INTO Cart_Items (user_id,variant_id,quantity) VALUES (9851,9851,1)');
+    $originalOffers = $config['public_coupon_codes'];
+    $config['public_coupon_codes'] = 'P4SHIP';
     p4_rejected(fn() => coupon_apply(['code'=>'P4SHIP']), 422, 'đã được miễn phí', 'Free-shipping code is rejected above the free-shipping threshold');
     p4_check(!isset($_SESSION['coupon']), 'Redundant coupon does not change session selection');
+    $config['public_coupon_codes'] = $originalOffers;
     coupon_apply(['code'=>'P4ZERO']);
     $rows = cart_rows($u);
     $totals = coupon_calc($rows, 'P4ZERO', $u);
@@ -86,12 +92,13 @@ try {
     $oid=(int)one('SELECT order_id FROM Orders WHERE order_code=?', [$code])['order_id'];
     query("INSERT INTO Shipments (order_id,carrier_name,tracking_number,shipping_status,shipped_at) VALUES
         (?,'Hãng giả lập','P4-SYNTHETIC-TRACK','IN_TRANSIT',UTC_TIMESTAMP()-INTERVAL 1 HOUR)",[$oid]);
-    change_order(['id'=>$code,'operation'=>'advance'],$admin);
+    p4_rejected(fn()=>change_order(['id'=>$code,'operation'=>'advance'],$admin),410,'bảng quản trị','Legacy storefront admin advance no longer changes order state');
+    a_ship_update(['code'=>$code,'status'=>'DELIVERED'],$admin);
     $pair = one('SELECT o.order_status,o.delivered_at AS order_delivered_at,s.shipping_status,s.delivered_at,s.tracking_number
         FROM Orders o JOIN Shipments s ON o.order_id=s.order_id WHERE o.order_id=?', [$oid]);
     p4_check($pair['order_status']==='DELIVERED' && $pair['shipping_status']==='DELIVERED'
         && $pair['delivered_at']!==null && $pair['delivered_at']===$pair['order_delivered_at']
-        && $pair['tracking_number']==='P4-SYNTHETIC-TRACK', 'Legacy admin advance synchronizes shipment and preserves tracking');
+        && $pair['tracking_number']==='P4-SYNTHETIC-TRACK', 'Audited admin delivery synchronizes shipment and preserves tracking');
     query("INSERT INTO Returns (order_id,reason,status) VALUES (?,'Trả hàng đang xử lý','APPROVED')",[$oid]);
     p4_rejected(fn()=>change_order(['id'=>$code,'operation'=>'return_request','reasonCode'=>'DEFECT'],$u),422,'chưa hoàn tất',
         'An approved return blocks a duplicate request');
@@ -101,12 +108,8 @@ try {
         VALUES ('P4-LEGACY-NO-SHIP','p4-legacy-no-ship',9851,100000,'SHIPPING','Khách thử','0000000000','123 Đường Kiểm Thử')");
     $missingShip = (int)db()->lastInsertId();
     query("INSERT INTO Payments (order_id,request_key,payment_method,amount) VALUES (?,'payment-p4-legacy-no-ship','COD',100000)",[$missingShip]);
-    change_order(['id'=>'P4-LEGACY-NO-SHIP','operation'=>'advance'],$admin);
-    $legacy = one('SELECT o.delivered_at AS order_delivered_at,s.delivered_at,s.shipping_status,s.tracking_number
-        FROM Orders o JOIN Shipments s ON o.order_id=s.order_id WHERE o.order_id=?',[$missingShip]);
-    p4_check($legacy && $legacy['shipping_status']==='DELIVERED' && $legacy['delivered_at']!==null
-        && $legacy['delivered_at']===$legacy['order_delivered_at'] && $legacy['tracking_number']===null,
-        'Legacy delivery without a shipment records delivery without fabricating a tracking code');
+    p4_rejected(fn()=>change_order(['id'=>'P4-LEGACY-NO-SHIP','operation'=>'advance'],$admin),410,'bảng quản trị','Legacy delivery does not create a fabricated shipment');
+    p4_check(!one('SELECT shipment_id FROM Shipments WHERE order_id=?',[$missingShip]), 'Historical order needs explicit fulfillment review');
 } finally {
     $server->exec("DROP DATABASE IF EXISTS `$dbName`");
 }

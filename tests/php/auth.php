@@ -162,6 +162,30 @@ try {
     session_revoke($created['id']);
     check((int)one('SELECT COUNT(*) n FROM User_Sessions WHERE user_id=?', [$created['id']])['n'] === 0, 'đăng xuất xoá phiên');
 
+    $fixtureId = $created['id'];
+    query("UPDATE Users SET role='STAFF' WHERE user_id=?", [$fixtureId]);
+    session_issue(['user_id' => $fixtureId]);
+    query('UPDATE User_Sessions SET last_seen_at=DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 MINUTE) WHERE user_id=?', [$fixtureId]);
+    check(!session_check($fixtureId), 'staff idle deadline ends the session');
+    session_issue(['user_id' => $fixtureId]);
+    query('UPDATE User_Sessions SET created_at=DATE_SUB(UTC_TIMESTAMP(), INTERVAL 12 HOUR) WHERE user_id=?', [$fixtureId]);
+    check(!session_check($fixtureId), 'activity does not extend the staff absolute deadline');
+    query("UPDATE Users SET role='CUSTOMER' WHERE user_id=?", [$fixtureId]);
+    session_issue(['user_id' => $fixtureId]);
+    query('UPDATE User_Sessions SET last_seen_at=DATE_SUB(UTC_TIMESTAMP(), INTERVAL 45 MINUTE) WHERE user_id=?', [$fixtureId]);
+    $_SESSION['sid_seen'] = time() - 65;
+    check(session_check($fixtureId) && (int)one('SELECT TIMESTAMPDIFF(MINUTE,last_seen_at,UTC_TIMESTAMP()) AS age FROM User_Sessions WHERE user_id=?', [$fixtureId])['age'] < 1,
+        'customer session uses its own idle limit and refreshes activity');
+    query('UPDATE User_Sessions SET created_at=DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 DAY) WHERE user_id=?', [$fixtureId]);
+    check(!session_check($fixtureId), 'customer absolute deadline is independent of activity');
+    session_revoke($fixtureId);
+
+    $resetOld = auth_issue_reset_token($fixtureId);
+    $resetNew = auth_issue_reset_token($fixtureId);
+    check($resetNew !== $resetOld && (int)one("SELECT COUNT(*) AS n FROM Auth_Tokens WHERE user_id=? AND purpose='RESET_PASSWORD' AND used_at IS NULL AND revoked_at IS NULL", [$fixtureId])['n'] === 1,
+        'only the newest issued reset token is active');
+
+
     check(auth_resend_verification('missing@example.com') === false, 'gửi lại cho email lạ không tiết lộ tài khoản');
 
     // Đặt lại mật khẩu qua email cho tài khoản chưa xác thực: xác thực email luôn và thu hồi token VERIFY_EMAIL cũ
@@ -196,6 +220,13 @@ try {
     $unknown = $loginError('no-account@example.test');
     check($unknown[0] === 401 && $unknown === $loginError('user@example.com') && !isset($_SESSION['uid']),
         'P4: email không tồn tại và mật khẩu sai cùng lỗi 401 và không tạo phiên');
+    check((int)one('SELECT attempts FROM Api_Rate_Limits WHERE bucket_key=?', [hash('sha256', 'auth-email|user@example.com')])['attempts'] === 1,
+        'failed sign-in records a normalized email limit independent of IP');
+    // Seed the policy boundary directly, without a burst of login requests.
+    query('UPDATE Api_Rate_Limits SET attempts=25 WHERE bucket_key=?', [hash('sha256', 'auth-email|user@example.com')]);
+    check($loginError('USER@example.com')[0] === 429, 'the account-wide limit blocks the next attempt at the seeded boundary');
+    throttle_clear('auth-email', 'user@example.com');
+
     check(RATE_LIMIT_RETENTION_MINUTES > RATE_LIMIT_MAX_WINDOW_MINUTES,
         'P4: thời hạn dọn luôn dài hơn cửa sổ throttle lớn nhất');
     $badWindow = false;

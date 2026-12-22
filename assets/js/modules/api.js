@@ -47,6 +47,19 @@ export function setRenderHook(fn, syncOffers = () => {}) {
   offersHook = syncOffers;
 }
 
+export const checkoutDraftKey = 'sportzone.checkout-draft';
+export function clearCheckoutDraft() {
+  try { sessionStorage.removeItem(checkoutDraftKey); } catch { /* Storage may be unavailable. */ }
+}
+
+export function safePaymentUrl(value) {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return '';
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
+  } catch { return ''; }
+}
+
 export const $ = s => document.querySelector(s);
 export const esc = (s = '') => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const money = n => new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(n);
@@ -113,6 +126,7 @@ export async function request(action, data, { signal } = {}) {
       err.code = result.code || '';
       err.status = response.status;
       if (err.code === 'SESSION_REPLACED') {
+        clearCheckoutDraft();
         notify(err.message);
         setTimeout(() => { location.href = 'login.html?kicked=1'; }, 1400);
       }

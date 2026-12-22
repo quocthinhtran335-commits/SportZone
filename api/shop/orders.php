@@ -98,7 +98,8 @@ function return_reasons(): array {
 
 function change_order(array $d,array $u): void {
     $code=strval_input($d,'id',40); $action=$d['operation']??'';
-    if(!in_array($action,['cancel','advance','return_request'],true)) fail('Thao tác không hợp lệ.');
+    if($action==='advance') fail('Hãy cập nhật đơn hàng và vận đơn từ bảng quản trị.',410,'LEGACY_ORDER_ADVANCE_RETIRED');
+    if(!in_array($action,['cancel','return_request'],true)) fail('Thao tác không hợp lệ.');
     $cancelLinks = transaction(function()use($code,$action,$u,$d) {
         $cancelLinks = [];
         lock_user((int)$u['user_id']);
@@ -106,9 +107,6 @@ function change_order(array $d,array $u): void {
         if(!$o||($u['role']!=='ADMIN'&&(int)$o['user_id']!==(int)$u['user_id'])) fail('Không tìm thấy đơn hàng.',404);
         $pays=query('SELECT * FROM Payments WHERE order_id=? ORDER BY payment_id FOR UPDATE',[$o['order_id']])->fetchAll();
         if(!$pays) fail('Đơn chưa có thông tin thanh toán.');
-        $p=null;
-        foreach($pays as $x) { if($x['payment_status']==='SUCCESS'){ $p=$x; break; } $p=$x; }
-        if($action!=='cancel'&&$action!=='return_request'&&$u['role']!=='ADMIN') fail('Chỉ quản trị viên được xác nhận đơn và thanh toán.',403);
         if(in_array($o['order_status'],['CANCELLED','RETURNED'],true)) fail('Đơn không còn được xử lý.');
         $status=$o['order_status']; $note='';
         if($action==='cancel') {
@@ -138,34 +136,17 @@ function change_order(array $d,array $u): void {
             if(!$deliveredAt) fail('Đơn hàng chưa có ngày giao để kiểm tra thời hạn đổi trả. Vui lòng liên hệ cửa hàng để kiểm tra và hỗ trợ.');
             if(strtotime($deliveredAt.' UTC')+7*86400<time()) fail('Đã quá thời hạn 7 ngày đổi trả kể từ khi giao hàng.');
             $reasons=return_reasons(); $rc=$d['reasonCode']??''; if(!is_string($rc)||!isset($reasons[$rc])) fail('Hãy chọn lý do hoàn hàng.');
-            $rn=trim((string)($d['reasonNote']??'')); if(mb_strlen($rn)>300) $rn=mb_substr($rn,0,300);
-            if(one("SELECT return_id FROM Returns WHERE order_id=? AND status IN ('REQUESTED','APPROVED','RECEIVED')",[$o['order_id']])) fail('Đơn này đang có yêu cầu hoàn hàng chưa hoàn tất.');
+            $rn=$d['reasonNote']??'';
+            if (!is_string($rn)) fail('Ghi chú không hợp lệ.');
+            $rn=mb_substr(trim($rn),0,300);
+            $prior=one("SELECT status FROM Returns WHERE order_id=? ORDER BY return_id DESC LIMIT 1 FOR UPDATE",[$o['order_id']]);
+            if (in_array($prior['status']??'', ['REQUESTED','APPROVED','RECEIVED'], true)) fail('Đơn này đang có yêu cầu hoàn hàng chưa hoàn tất.');
+            if (($prior['status']??'') === 'REJECTED') fail('Yêu cầu hoàn hàng của đơn này đã bị từ chối. Vui lòng liên hệ cửa hàng nếu cần kiểm tra lại.',409,'RETURN_REQUEST_REJECTED');
             query('INSERT INTO Returns (order_id,reason) VALUES (?,?)',[$o['order_id'],'['.$rc.'] '.$reasons[$rc].($rn!==''?' — '.$rn:'')]);
             $rid=(int)db()->lastInsertId();
             $items=query('SELECT * FROM Order_Items WHERE order_id=?',[$o['order_id']])->fetchAll();
             foreach($items as $i){$amt=max(0,(int)$i['quantity']*(int)$i['unit_price']-(int)$i['discount_amount']); query('INSERT INTO Return_Items (return_id,order_id,order_item_id,quantity,refund_amount) VALUES (?,?,?,?,?)',[$rid,$o['order_id'],$i['order_item_id'],$i['quantity'],$amt]);}
             $note='Khách gửi yêu cầu hoàn hàng: '.$reasons[$rc];
-        } else {
-            $next=['PENDING'=>'PROCESSING','PROCESSING'=>'SHIPPING','SHIPPING'=>'DELIVERED'];
-            if(!isset($next[$status])) fail('Đơn đã hoàn tất.');
-            if($p['payment_method']!=='COD'&&$p['payment_status']!=='SUCCESS') fail('Cần xác nhận đã nhận chuyển khoản trước khi xử lý.');
-            $status=$next[$status]; $note='Quản trị viên cập nhật trạng thái';
-            query("UPDATE Coupon_Usage SET status='USED' WHERE order_id=? AND status='RESERVED'",[$o['order_id']]);
-            if($status==='DELIVERED') {
-                $ship = one('SELECT shipment_id,shipping_status,delivered_at FROM Shipments WHERE order_id=? FOR UPDATE', [$o['order_id']]);
-                if ($ship && in_array($ship['shipping_status'], ['RETURNED', 'CANCELLED'], true)) {
-                    fail('Vận đơn đã hủy hoặc đã hoàn. Vui lòng kiểm tra vận chuyển trước khi xác nhận đã giao.', 409);
-                }
-                $delivered = $ship['delivered_at'] ?? one('SELECT UTC_TIMESTAMP() AS delivered_at')['delivered_at'];
-                if ($ship) {
-                    query("UPDATE Shipments SET shipping_status='DELIVERED',delivered_at=? WHERE shipment_id=?", [$delivered, $ship['shipment_id']]);
-                } else {
-                    // Luồng cũ có thể đã chuyển sang SHIPPING mà chưa nhập hãng vận chuyển.
-                    query("INSERT INTO Shipments (order_id,carrier_name,shipping_status,delivered_at) VALUES (?,?,'DELIVERED',?)",
-                        [$o['order_id'], 'Không ghi nhận', $delivered]);
-                }
-                query('UPDATE Orders SET delivered_at=? WHERE order_id=?', [$delivered, $o['order_id']]);
-            }
         }
         query('UPDATE Orders SET order_status=? WHERE order_id=?',[$status,$o['order_id']]);
         query('INSERT INTO Order_Tracking (order_id,status_update,note,changed_by) VALUES (?,?,?,?)',[$o['order_id'],$status,$note,$u['user_id']]);

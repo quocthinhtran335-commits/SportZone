@@ -4,6 +4,9 @@ declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 require __DIR__ . '/../../api/core/bootstrap.php';
 require __DIR__ . '/../../api/shop.php';
+require __DIR__ . '/../../api/admin/lib.php';
+require __DIR__ . '/../../api/admin/orders-read.php';
+require __DIR__ . '/../../api/admin/orders-actions.php';
 
 $testDb = 'sportzone_payos_p2_' . bin2hex(random_bytes(6));
 $server = new PDO("mysql:host={$config['db_host']};port={$config['db_port']};charset=utf8mb4", $config['db_user'], $config['db_password']);
@@ -39,7 +42,7 @@ try {
 ]*
 /m', '', file_get_contents(__DIR__ . '/../../database/01_install_new.sql'));
     db()->exec($schema);
-    query("INSERT INTO Users (user_id,email,password_hash,full_name,role,status) VALUES (901,'p2-a@fixture.test','fixture','A','CUSTOMER','ACTIVE'),(902,'p2-b@fixture.test','fixture','B','CUSTOMER','ACTIVE')");
+    query("INSERT INTO Users (user_id,email,password_hash,full_name,role,status) VALUES (901,'p2-a@fixture.test','fixture','A','CUSTOMER','ACTIVE'),(902,'p2-b@fixture.test','fixture','B','CUSTOMER','ACTIVE'),(903,'p2-admin@fixture.test','fixture','Admin','ADMIN','ACTIVE')");
     $owner = ['user_id' => 901, 'role' => 'CUSTOMER'];
     $other = ['user_id' => 902, 'role' => 'CUSTOMER'];
     $_SERVER['REMOTE_ADDR'] = '192.0.2.44';
@@ -89,6 +92,39 @@ try {
     $late = qr_payment(['id' => 'SZ-P2-702'], $owner, true);
     p2_check($late['orderStatus'] === 'CANCELLED' && $late['qrPayload'] === null && $late['checkoutUrl'] === null, 'Link arriving after cancellation never goes back to the customer');
     p2_check($cancel === [['/v2/payment-requests/' . $qr['provider_order_code'] . '/cancel',false],['/v2/payment-requests/' . $link . '/cancel',false]], 'Local cancel closes by order code, then late signed create is closed by verified link ID');
+    p2_check(one('SELECT payment_link_id FROM QR_Payments WHERE payment_id=702')['payment_link_id'] === $link,
+        'A late verified link remains identifiable for legitimate late provider events');
+
+    // Real admin cancellation path, with only the synthetic CLI provider.
+    $qr = p2_order(703);
+    $link = 'fixture-link-p2-703';
+    query('UPDATE QR_Payments SET payment_link_id=? WHERE payment_id=703', [$link]);
+    $admin = ['user_id' => 903, 'role' => 'ADMIN'];
+    $cancel = [];
+    $GLOBALS['payos_http_transport'] = function (string $method, string $path, ?array $data = null) use (&$cancel): array {
+        $cancel[] = [$method, $path, db()->inTransaction(), one('SELECT order_status FROM Orders WHERE order_id=703')['order_status']];
+        throw new RuntimeException('Fixture network unavailable');
+    };
+    a_order_cancel(['code' => 'SZ-P2-703', 'reason' => 'Hủy theo yêu cầu'], $admin);
+    p2_check($cancel === [['POST', '/v2/payment-requests/' . $link . '/cancel', false, 'CANCELLED']],
+        'Admin cancellation closes the verified link outside the committed transaction');
+    p2_check(one('SELECT payment_status FROM Payments WHERE payment_id=703')['payment_status'] === 'CANCELLED'
+        && (int)one("SELECT COUNT(*) AS n FROM Admin_Audit_Logs WHERE action='order_cancel' AND target_id='SZ-P2-703'")['n'] === 1,
+        'Provider outage leaves admin cancellation and audit committed');
+
+    // Advance the fixture expiry at the I/O boundary without sleeps or real provider calls.
+    p2_order(704);
+    $link = 'fixture-link-p2-704';
+    $GLOBALS['payos_http_transport'] = function (string $method, string $path, ?array $data = null) use ($link): array {
+        if ($method !== 'POST' || $path !== '/v2/payment-requests' || db()->inTransaction()) throw new LogicException('Unexpected provider I/O.');
+        query("UPDATE QR_Payments SET expires_at=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 SECOND) WHERE payment_id=704");
+        return p2_create_response($data, $link);
+    };
+    $expired = qr_payment(['id' => 'SZ-P2-704'], $owner, true);
+    p2_check($expired['expired'] && $expired['status'] === 'PENDING' && $expired['qrPayload'] === null && $expired['checkoutUrl'] === null,
+        'An expired checkout does not expose a payable QR or link');
+    p2_check(one('SELECT payment_link_id FROM QR_Payments WHERE payment_id=704')['payment_link_id'] === $link,
+        'Verified provider link ID is retained across expiry for later reconciliation');
 
     $GLOBALS['payos_http_transport'] = fn()=>throw new LogicException('Provider should not be reached for a saturated bucket.');
     foreach (['qr-prepare-user'=>'901','qr-prepare-ip'=>client_ip()] as $purpose=>$identity) {

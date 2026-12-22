@@ -186,13 +186,15 @@ function product_detail(int $id): array {
 function a_product_status(array $d, array $admin = []): array {
     $id = num_in($d, 'id', 1, 2147483647, 'Sản phẩm');
     $status = enum_in($d, 'status', PRODUCT_STATUS, 'Trạng thái');
-    $n = query('UPDATE Products SET status=? WHERE product_id=?', [$status, $id])->rowCount();
-    if (!$n && !one('SELECT product_id FROM Products WHERE product_id=?', [$id])) fail('Không tìm thấy sản phẩm.', 404);
-    audit_log($admin ?: ['user_id' => null, 'role' => 'ADMIN'], 'product_status', 'product', (string)$id, 'Đổi trạng thái sản phẩm #' . $id . ' -> ' . $status, [
-        'product_id' => $id,
-        'status' => $status,
-    ]);
-    return ['id' => $id, 'status' => $status];
+    return tx(function () use ($id, $status, $admin) {
+        if (!one('SELECT product_id FROM Products WHERE product_id=? FOR UPDATE', [$id])) fail('Không tìm thấy sản phẩm.', 404);
+        query('UPDATE Products SET status=? WHERE product_id=?', [$status, $id]);
+        audit_log($admin ?: ['user_id' => null, 'role' => 'ADMIN'], 'product_status', 'product', (string)$id, 'Đổi trạng thái sản phẩm #' . $id . ' -> ' . $status, [
+            'product_id' => $id,
+            'status' => $status,
+        ]);
+        return ['id' => $id, 'status' => $status];
+    });
 }
 
 function a_product_save(array $d, array $admin = []): array {
@@ -238,23 +240,31 @@ function a_product_save(array $d, array $admin = []): array {
 
     $imIn = $d['images'] ?? [];
     if (!is_array($imIn) || count($imIn) > 12) fail('Tối đa 12 ảnh cho một sản phẩm.');
-    $images = []; $primary = -1;
+    $images = []; $primary = -1; $seenImageIds = [];
     foreach (array_values($imIn) as $n => $im) {
         if (!is_array($im)) fail('Dữ liệu ảnh không hợp lệ.');
         $url = str_in($im, 'url', 1000, 1, 'Đường dẫn ảnh');
         if (!valid_image_url($url)) fail('Đường dẫn ảnh #' . ($n + 1) . ' không hợp lệ. Dùng tệp tải lên, dạng images/ten-anh.jpg hoặc URL https.');
-        $images[] = ['id' => num_opt($im, 'id', 1, 2147483647), 'url' => $url, 'alt' => str_opt($im, 'alt', 255, 'Mô tả ảnh')];
+        $imageId = num_opt($im, 'id', 1, 2147483647);
+        if ($imageId !== null) {
+            if (isset($seenImageIds[$imageId])) fail('Ảnh #' . $imageId . ' bị lặp trong form.');
+            $seenImageIds[$imageId] = true;
+        }
+        $images[] = ['id' => $imageId, 'url' => $url, 'alt' => str_opt($im, 'alt', 255, 'Mô tả ảnh')];
         if ($primary < 0 && bool_in($im, 'primary')) $primary = $n;
     }
     if ($images && $primary < 0) $primary = 0;
 
-    $beforeImage = $id ? product_primary_image_url($id) : null;
-    $pid = tx(function () use ($id, $name, $slug, $categoryId, $brandId, $description, $material, $sport, $target, $status, $variants, $images, $primary, $admin) {
-        if (!one('SELECT category_id FROM Categories WHERE category_id=?', [$categoryId])) fail('Danh mục không tồn tại.');
-        if ($brandId && !one('SELECT brand_id FROM Brands WHERE brand_id=?', [$brandId])) fail('Thương hiệu không tồn tại.');
+    [$pid, $imageChanged] = tx(function () use ($id, $name, $slug, $categoryId, $brandId, $description, $material, $sport, $target, $status, $variants, $images, $primary, $admin) {
+        // Chờ khóa cha trước lần đọc snapshot đầu tiên (REPEATABLE READ).
+        // Nhờ vậy so sánh với ảnh do lần cập nhật ngay trước ta đã commit.
+        $beforeImage = null;
         if ($id) {
             if (!one('SELECT product_id FROM Products WHERE product_id=? FOR UPDATE', [$id])) fail('Không tìm thấy sản phẩm.', 404);
+            $beforeImage = product_primary_image_url($id);
         }
+        if (!one('SELECT category_id FROM Categories WHERE category_id=?', [$categoryId])) fail('Danh mục không tồn tại.');
+        if ($brandId && !one('SELECT brand_id FROM Brands WHERE brand_id=?', [$brandId])) fail('Thương hiệu không tồn tại.');
         if (one('SELECT product_id FROM Products WHERE slug=? AND product_id<>?', [$slug, $id ?? 0])) fail('Slug "' . $slug . '" đã được sản phẩm khác sử dụng.', 409);
         if ($id) {
             query('UPDATE Products SET category_id=?,brand_id=?,name=?,slug=?,description=?,material=?,sport_type=?,target_group=?,status=? WHERE product_id=?',
@@ -324,11 +334,10 @@ function a_product_save(array $d, array $admin = []): array {
             'variant_count' => count($variants),
             'image_count' => count($images),
         ]);
-        return $pid;
+        return [$pid, $id !== null && $beforeImage !== product_primary_image_url($pid)];
     });
-    // Chỉ phát sau khi tx() đã commit thành công. Upload tạm hoặc rollback không đi qua đây.
-    $afterImage = product_primary_image_url($pid);
-    if ($id && $beforeImage !== $afterImage) realtime_publish_product_image($pid);
+    // Chỉ phát sau khi tx() đã commit; khách luôn tra ảnh hiện hành theo productId.
+    if ($imageChanged) realtime_publish_product_image($pid);
     return product_detail($pid);
 }
 

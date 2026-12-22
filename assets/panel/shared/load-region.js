@@ -1,5 +1,5 @@
 // Mỗi vùng đọc có bộ đếm riêng: tải danh sách đơn không hủy tải yêu cầu hoàn.
-import { api, html, mount, vnToday } from './core.js';
+import { api, html, mount, toast, vnToday } from './core.js';
 
 export function loadRegion(target, action, draw, beforeLoad) {
   let sequence = 0, timer;
@@ -39,18 +39,48 @@ export function loadRegion(target, action, draw, beforeLoad) {
   };
 }
 
-export function exportLink(link, type, range) {
+const csvButtons = new WeakMap();
+export function exportButton(button, type, range) {
+  let entry = csvButtons.get(button);
+  const update = () => {
+    button.disabled = entry.busy || !entry.range;
+    button.setAttribute('aria-disabled', String(button.disabled));
+  };
+  if (!entry) {
+    entry = { busy: false, range: null };
+    csvButtons.set(button, entry);
+    button.addEventListener('click', async () => {
+      if (entry.busy || !entry.range) return;
+      const selected = entry.range;
+      entry.busy = true;
+      update();
+      try {
+        const { blob, name } = await api.exportCsv(type, selected);
+        if (entry.range !== selected || !button.isConnected || api.accessLost) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.hidden = true;
+        document.body.append(a);
+        try { a.click(); }
+        finally {
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+        }
+      } catch (err) {
+        if (entry.range === selected && button.isConnected && !api.accessLost) toast(err.message, 'bad');
+      } finally {
+        entry.busy = false;
+        update();
+      }
+    });
+  }
   const from = range?.from || vnToday(-29);
   const to = range?.to || vnToday();
   const days = (Date.parse(to) - Date.parse(from)) / 864e5 + 1;
-  if (range && days >= 1 && days <= 366) {
-    link.href = api.url('export', { type, from: range.from, to: range.to });
-    link.removeAttribute('aria-disabled');
-    link.removeAttribute('title');
-  } else {
-    link.removeAttribute('href');
-    link.setAttribute('aria-disabled', 'true');
-    if (range && days > 366) link.setAttribute('title', 'Mỗi lần xuất CSV tối đa 366 ngày.');
-    else link.removeAttribute('title');
-  }
+  entry.range = range && days >= 1 && days <= 366 ? { from, to } : null;
+  update();
+  if (range && days > 366) button.title = 'Mỗi lần xuất CSV tối đa 366 ngày.';
+  else button.removeAttribute('title');
 }

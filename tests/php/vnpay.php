@@ -19,6 +19,7 @@ function query(string $sql, array $params = []): PDOStatement {
 }
 function one(string $sql, array $params = []): ?array { return query($sql, $params)->fetch() ?: null; }
 function transaction(callable $fn) { db()->beginTransaction(); try { $v = $fn(); db()->commit(); return $v; } catch (Throwable $e) { db()->rollBack(); throw $e; } }
+function client_ip(): string { return '192.0.2.10'; }
 function fail(string $message, int $status = 422): void { throw new RuntimeException($message, $status); }
 function strval_input(array $data, string $key, int $max): string { return (string)$data[$key]; }
 function check(bool $condition, string $name): void { if (!$condition) throw new RuntimeException('FAIL: ' . $name); echo 'PASS: ' . $name . PHP_EOL; }
@@ -47,6 +48,7 @@ check(vnpay_amount('123.45') === 12345 && vnpay_amount('1290000.00') === 1290000
 fixture(1);
 $payment = vnpay_payment(['id' => 'SZ-TEST-1'], ['user_id' => 1]);
 parse_str(parse_url($payment['url'], PHP_URL_QUERY), $url);
+check($url['vnp_IpAddr'] === client_ip(), 'payment URL uses the application-resolved client IP');
 $hash = $url['vnp_SecureHash']; unset($url['vnp_SecureHash']); ksort($url);
 $parts = []; foreach ($url as $k => $v) $parts[] = urlencode($k) . '=' . urlencode($v);
 check(hash_equals(hash_hmac('sha512', implode('&', $parts), $config['vnpay']['hash_secret']), $hash), 'gateway URL signature and URL encoding');
