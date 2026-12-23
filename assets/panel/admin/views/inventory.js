@@ -48,12 +48,16 @@ export default {
         { h: '', cls: 'num', cell: r => html`<div class="actions"><button class="btn sm primary" data-act="receipt" data-id="${r.variant_id}">Nhập kho</button><button class="btn sm" data-act="count" data-id="${r.variant_id}">Kiểm kê</button><button class="btn sm ghost" data-act="history" data-id="${r.variant_id}">Lịch sử</button></div>` },
       ], data.rows, { empty: 'Không có biến thể phù hợp.', emptyHint: html`<p>Thử đổi bộ lọc hoặc từ khóa.</p>` })}${pager(data)}`);
     }
-    const stockBadge = (r, low) => !r.is_active ? html` ${badge('', 'Ngừng bán')}` : r.stock_quantity === 0 ? html` ${badge('bad', 'Hết hàng')}` : r.stock_quantity <= low ? html` ${badge('warn', 'Sắp hết')}` : '';
+    const stockBadge = (r, low) => (!r.is_active || r.product_status === 'DISCONTINUED') ? html` ${badge('', 'Ngừng bán')}` : r.stock_quantity === 0 ? html` ${badge('bad', 'Hết hàng')}` : r.stock_quantity <= low ? html` ${badge('warn', 'Sắp hết')}` : '';
 
     const byId = id => data.rows.find(r => r.variant_id === Number(id));
     function label(r) { return r.product_name + ' · ' + r.size + (r.color !== 'DEFAULT' ? ' / ' + r.color : ''); }
 
     function stockDialog(r, mode) {
+      if (mode === 'count' && !r.stock_version) {
+        toast('Thiếu phiên bản tồn kho. Hãy tải lại trang và kiểm tra cập nhật máy chủ.', 'bad');
+        return;
+      }
       // Một khóa cho mỗi nội dung trong hộp thoại. Mở phiếu mới luôn có khóa mới.
       const keys = new Map(), receipt = mode === 'receipt';
       openDialog({
@@ -67,13 +71,17 @@ export default {
           q.addEventListener('input', () => { const v = Number(q.value); out.textContent = q.value === '' ? '' : receipt ? 'Sau khi nhập: ' + num(r.stock_quantity + v) : 'Chênh lệch: ' + (v - r.stock_quantity > 0 ? '+' : '') + num(v - r.stock_quantity); });
         },
         onSubmit: async (f, v) => {
-          const payload = { variantId: r.variant_id, mode, quantity: Number(v.quantity), note: v.note?.trim() || null };
+          const payload = { variantId: r.variant_id, mode, quantity: Number(v.quantity), note: v.note?.trim() || null,
+            ...(!receipt ? { expectedStockVersion: r.stock_version } : {}) };
           const signature = JSON.stringify(payload);
           if (!keys.has(signature)) keys.set(signature, uid());
           let res;
           try {
             res = await api.post('stock_adjust', { ...payload, key: keys.get(signature) });
           } catch (e) {
+            // Giữ số đếm và phiên bản của phiếu cũ; chỉ cập nhật danh sách bên ngoài.
+            // Không tự đổi phiên bản rồi gửi số đếm cũ. Người dùng phải kiểm đếm lại.
+            if (e.code === 'STOCK_CHANGED' || e.code === 'STOCK_VERSION_REQUIRED') await load();
             if (e.status === 0 || e.status >= 500) {
               throw new Error('Chưa xác nhận được kết quả. Giữ nguyên nội dung và gửi lại ngay trong cửa sổ này để tránh ghi hai lần.');
             }

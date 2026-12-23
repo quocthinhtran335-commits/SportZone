@@ -59,8 +59,8 @@ export function checkout() {
   if (!user()) return title('Thanh toán') + requireLogin();
   const u = user();
   const draft = readCheckoutDraft();
-  const paymentMethods = typeof window.checkoutPaymentMethods === 'function' ? window.checkoutPaymentMethods() : '';
   const t = totals();
+  const paymentMethods = typeof window.checkoutPaymentMethods === 'function' ? window.checkoutPaymentMethods(t.total) : '';
   const fingerprint = state.data.cartFingerprint || '';
   return title('Hoàn tất đơn hàng', 'Giỏ hàng → Thông tin giao hàng → Xác nhận') +
     `<div class="shopping"><form class="panel" id="checkout-form" data-checkout-fingerprint="${esc(fingerprint)}" data-checkout-total="${esc(t.total)}"><h2>Thông tin nhận hàng</h2><div class="two">${field('Họ và tên người nhận', 'name', 'text', draft?.name ?? u.name, 'maxlength="80"')}${field('Số điện thoại', 'phone', 'tel', draft?.phone ?? (u.phone || ''), 'pattern="[0-9]{9,11}"')}</div>${field('Địa chỉ đầy đủ (số nhà, phường/xã, tỉnh/thành)', 'address', 'text', draft?.address ?? (u.address || ''), 'minlength="10" maxlength="250"')}<label class="field">Ghi chú (không bắt buộc)<textarea name="note" maxlength="300" placeholder="Lưu ý cho người giao hàng">${esc(draft?.note || '')}</textarea></label>${paymentMethods}<input type="hidden" name="expectedCartFingerprint" value="${esc(fingerprint)}"><input type="hidden" name="expectedTotal" value="${esc(t.total)}"><label style="font-size:12px"><input type="checkbox" data-checkout-confirm required> Tôi xác nhận thông tin đặt hàng chính xác.</label><div id="form-error" class="error" role="alert"></div><button class="btn lime" style="width:100%;margin-top:20px"><span id="checkout-submit-label">Xác nhận đặt hàng</span><i class="arr" aria-hidden="true"></i></button></form>${summary(true)}</div>`;
@@ -100,6 +100,7 @@ export async function checkoutForm(data, { f } = {}) {
   if (f?.dataset.reloadCart) return reloadCheckout(data);
   if (f && !f.querySelector('[data-checkout-confirm]')?.checked) return;
   const expectedTotal = data.expectedTotal === '' ? data.expectedTotal : Number(data.expectedTotal);
+  if (expectedTotal === 0 && data.payment !== 'cod') throw Error('Đơn hàng 0đ không cần chuyển khoản. Hãy chọn lại và xác nhận đơn.');
   const payload = { ...data, key: state.checkoutKey, expectedCartFingerprint: data.expectedCartFingerprint || '', expectedTotal };
   let result;
   try {

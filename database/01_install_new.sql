@@ -442,6 +442,7 @@ CREATE TABLE IF NOT EXISTS `Inventory_Requests` (
     `mode` ENUM('receipt','count') NOT NULL,
     `quantity` INT NOT NULL,
     `note` VARCHAR(500),
+    `expected_stock_version` VARCHAR(30) CHARACTER SET ascii COLLATE ascii_bin NULL,
     `result_stock` INT,
     `result_delta` INT,
     `result_synced` TINYINT(1),

@@ -97,8 +97,13 @@ def check_conflict(browser, method, *, total=125000, vietqr=True, bank=True, off
     expect(confirm).not_to_be_checked()
     for name, value in DRAFT.items():
         expect(form.locator(f'[name={name}]')).to_have_value(value)
-    selected = method if {'cod': True, 'vietqr': vietqr, 'bank': bank}[method] else 'cod'
+    selected = method if method == 'cod' or (total > 0 and {'vietqr': vietqr, 'bank': bank}[method]) else 'cod'
     expect(form.locator('[name=payment]:checked')).to_have_value(selected)
+    if total == 0:
+        expect(form.locator('[value=vietqr]')).to_be_disabled()
+        if bank:
+            expect(form.locator('[value=bank]')).to_be_disabled()
+        expect(form.locator('#payment-hint')).to_contain_text('Không cần thanh toán')
     if not vietqr:
         expect(form.locator('[value=vietqr]')).to_be_disabled()
         expect(form.locator('#form-error')).to_contain_text('VietQR không còn khả dụng')
@@ -113,7 +118,7 @@ def check_conflict(browser, method, *, total=125000, vietqr=True, bank=True, off
         expect(form.locator('#payment-hint')).to_contain_text('Thông tin chuyển khoản')
     else:
         expect(label).to_have_text('Xác nhận đặt hàng')
-        expect(form.locator('#payment-hint')).to_contain_text('Bạn thanh toán khi nhận hàng')
+        expect(form.locator('#payment-hint')).to_contain_text('Không cần thanh toán' if total == 0 else 'Bạn thanh toán khi nhận hàng')
     submit.click()
     assert actions == ['state', 'checkout', 'state'] + (['state'] if offline else []), actions
     confirm.check()
@@ -127,11 +132,88 @@ def check_conflict(browser, method, *, total=125000, vietqr=True, bank=True, off
     page.close()
 
 
+def check_zero_total(browser, method):
+    page = browser.new_page()
+    errors, orders, coupon_requests = [], [], []
+    current = state(42, 125000)
+    page.on('pageerror', lambda error: errors.append(str(error)))
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        if url.netloc != 'sportzone.test':
+            return route.abort()
+        if url.path == '/user/orders.html':
+            return route.fulfill(content_type='text/html', body='<p>Mock order</p>')
+        if url.path != '/api/index.php':
+            path = (ROOT / url.path.lstrip('/')).resolve()
+            if not path.is_relative_to(ROOT) or not path.is_file():
+                return route.abort()
+            return route.fulfill(path=path, content_type='text/javascript' if path.suffix in ('.js', '.mjs') else None)
+        action = parse_qs(url.query)['action'][0]
+        if action == 'state':
+            data = current
+        elif action == 'coupon':
+            code = route.request.post_data_json['code']
+            coupon_requests.append(code)
+            current.update(coupon=code, cartFingerprint='fp-free' if code else 'fp-42',
+                           totals={'sub': 125000, 'discount': 125000 if code else 0,
+                                   'shipping': 0, 'total': 0 if code else 125000})
+            data = current
+        elif action == 'checkout':
+            orders.append(route.request.post_data_json)
+            data = {'id': 'ZERO', 'payment': 'COD'}
+        else:
+            raise AssertionError(action)
+        return route.fulfill(json={'ok': True, 'data': data})
+
+    page.route('**/*', serve)
+    page.goto(BASE + '/user/checkout.html')
+    form = page.locator('#checkout-form')
+    confirm = form.locator('[data-checkout-confirm]')
+    for name, value in DRAFT.items():
+        form.locator(f'[name={name}]').fill(value)
+    form.locator(f'[value={method}]').check()
+    confirm.check()
+    page.locator('#coupon-form input[name=code]').fill('TESTFREE')
+    page.locator('#coupon-form button').click()
+    expect(form.locator('[value=vietqr]')).to_be_disabled()
+    expect(form.locator('[value=bank]')).to_be_disabled()
+    expect(form.locator('[value=cod]')).to_be_checked()
+    expect(form.locator('#payment-hint')).to_contain_text('Không cần thanh toán')
+    expect(confirm).not_to_be_checked()
+    expect(form.locator('#form-error')).to_contain_text('tích xác nhận lại')
+    for name, value in DRAFT.items():
+        expect(form.locator(f'[name={name}]')).to_have_value(value)
+    confirm.check()
+    page.locator('[data-action=remove-coupon]').click()
+    expect(form.locator('[value=vietqr]')).to_be_enabled()
+    expect(form.locator('[value=bank]')).to_be_enabled()
+    expect(form.locator('[value=cod]')).to_be_checked()
+    expect(confirm).not_to_be_checked()
+    assert not orders
+    form.locator(f'[value={method}]').check()
+    confirm.check()
+    page.locator('#coupon-form input[name=code]').fill('TESTFREE')
+    page.locator('#coupon-form button').click()
+    expect(form.locator('[value=cod]')).to_be_checked()
+    confirm.check()
+    form.locator('button').click()
+    page.wait_for_url(BASE + '/user/orders.html')
+    assert len(orders) == 1 and orders[0]['payment'] == 'cod'
+    assert orders[0]['expectedTotal'] == 0 and orders[0]['expectedCartFingerprint'] == 'fp-free'
+    assert coupon_requests == ['TESTFREE', '', 'TESTFREE']
+    assert not errors, errors
+    page.close()
+
+
 if __name__ == '__main__':
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv('CHROMIUM_PATH'))
-        for method, options in [('vietqr', {}), ('vietqr', {'total': 135000}), ('cod', {}), ('cod', {'coupon': True, 'total': 150000}), ('bank', {}), ('bank', {'bank': False}),
+        for method, options in [('vietqr', {}), ('vietqr', {'total': 135000}), ('vietqr', {'total': 0}), ('cod', {}), ('cod', {'coupon': True, 'total': 150000}), ('bank', {}), ('bank', {'bank': False}),
                                 ('vietqr', {'vietqr': False}), ('vietqr', {'offline': True}), ('vietqr', {'empty': True, 'total': 0})]:
             check_conflict(browser, method, **options)
             print('PASS: checkout 409', method, options)
+        for method in ['vietqr', 'bank']:
+            check_zero_total(browser, method)
+            print('PASS: checkout zero total and coupon transitions', method)
         browser.close()

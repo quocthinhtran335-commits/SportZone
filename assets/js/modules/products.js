@@ -48,6 +48,7 @@ function wishButton(id, detail = false) {
 
 export function updateWishButtons() {
   document.querySelectorAll('button[data-action="wishlist"]').forEach(button => {
+    if (button.dataset.removeOnly === 'true') return;
     const on = wished(button.dataset.product);
     if (button.getAttribute('aria-pressed') === String(on)) return;
     button.classList.toggle('on', on);
@@ -72,6 +73,7 @@ export function card(p, i = 0) {
   const reviews = read('reviews', []).filter(r => r.product === p.id);
   const soldOut = p.stock === 0;
   const discounted = !soldOut && p.originalPrice > p.price;
+  const hasPriceRange = new Set(productVariants(p).filter(v => v.stock > 0).map(v => v.price)).size > 1;
   return `
     <article class="product">
       <div class="photo" data-product-id="${esc(p.productId)}" style="${bgVar(p)}">
@@ -83,7 +85,7 @@ export function card(p, i = 0) {
       <div class="meta">
         <small>${esc(p.brand)} / ${esc(catName(p.cat))}</small>
         <h3><a href="${url(p)}">${esc(p.name)}</a></h3>
-        <span class="price">${soldOut ? 'Giá tham khảo: ' : ''}${money(p.price)}</span>${discounted ? `<span class="old">${money(p.originalPrice)}</span>` : ''}
+        <span class="price">${soldOut ? 'Giá tham khảo: ' : hasPriceRange ? 'Giá từ: ' : ''}${money(p.price)}</span>${discounted ? `<span class="old">${money(p.originalPrice)}</span>` : ''}
         <div class="rating">${reviews.length ? '★ ' + (reviews.reduce((s, r) => s + r.rating, 0) / reviews.length).toFixed(1) + ' · ' + reviews.length + ' đánh giá' : 'Chưa có đánh giá'}</div>
       </div>
     </article>
@@ -196,6 +198,8 @@ export function catalog() {
     <div class="catalog-layout">
       <aside class="filters">
         <h3>Bộ lọc sản phẩm</h3>
+        <button type="button" class="filter-toggle" data-action="toggle-filters" aria-expanded="false" aria-controls="filter-fields">Bộ lọc sản phẩm <span aria-hidden="true">+</span></button>
+        <div class="filter-fields" id="filter-fields">
         <label>
           Tìm kiếm
           <input id="filter-q" value="${esc(state.params.get('q') || '')}" placeholder="Tên hoặc thương hiệu">
@@ -222,6 +226,7 @@ export function catalog() {
           </select>
         </label>
         <button class="link" data-action="reset-filters">Xóa bộ lọc</button>
+        </div>
       </aside>
       <div>
         <div class="results-head">
@@ -266,6 +271,15 @@ export function canReview(id) {
 }
 
 const productVariants = p => Array.isArray(p?.variants) ? p.variants : [];
+function initialVariant(p, variants) {
+  const available = variants.filter(v => v.stock > 0);
+  const candidates = available.length ? available : variants;
+  const offer = candidates.find(v => String(v.variantId) === String(p.offerVariantId));
+  // Trả về đúng biến thể đại diện của API; dự phòng khi tải state cũ
+  // chưa có offerVariantId, với cùng quy tắc giá và ID làm điểm phân xử.
+  return offer ?? candidates.reduce((best, v) => !best || v.price < best.price
+    || (v.price === best.price && Number(v.variantId) < Number(best.variantId)) ? v : best, null);
+}
 const variantPrice = v => v
   ? money(v.price) + (v.originalPrice > v.price ? ` <span class="old">${money(v.originalPrice)}</span>` : '')
   : '—';
@@ -279,8 +293,8 @@ export function detail(selection) {
   const variants = productVariants(p);
   const sameProduct = selection?.product === p.id;
   const selected = sameProduct
-    ? variants.find(v => String(v.variantId) === selection.variantId)
-    : variants[0];
+    ? variants.find(v => String(v.variantId) === String(selection.variantId))
+    : initialVariant(p, variants);
   const qty = sameProduct ? selection.qty ?? '1' : '1';
   return `
     <div class="crumb"><a href="products.html">Sản phẩm</a> / <a href="${catUrl(p.cat)}">${esc(catName(p.cat))}</a> / ${esc(p.brand)}</div>
@@ -394,5 +408,12 @@ export function info() {
 
 // Xử lý nhấp: xóa bộ lọc sản phẩm.
 export const productClickHandlers = {
+  'toggle-filters'(button) {
+    const panel = button.closest('.filters');
+    if (!panel) return;
+    const open = panel.classList.toggle('open');
+    button.setAttribute('aria-expanded', String(open));
+    button.querySelector('span').textContent = open ? '−' : '+';
+  },
   'reset-filters'() { ['q', 'cat', 'brand', 'price'].forEach(x => { $('#filter-' + x).value = ''; }); $('#filter-sort').value = 'default'; filter(); },
 };

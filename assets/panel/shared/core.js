@@ -148,7 +148,7 @@ function wireBackdrop(d) {
 }
 ['#dlg', '#drawer', '#confirm'].forEach(s => wireBackdrop($(s)));
 
-export function openDialog({ title, body, size = 'md', submit = 'Lưu', danger = false, cancel = 'Hủy', onSubmit, onOpen, footer = true }) {
+export function openDialog({ title, body, size = 'md', submit = 'Lưu', danger = false, cancel = 'Hủy', onSubmit, onOpen, canSubmit, footer = true }) {
   const d = $('#dlg'); d.className = 'modal ' + size;
   mount(d, html`<form class="dlg-form"><header><h2>${title}</h2><button type="button" class="x" data-close aria-label="Đóng">×</button></header>
     <div class="dlg-body">${body}<p class="form-error" role="alert" hidden></p></div>
@@ -159,7 +159,7 @@ export function openDialog({ title, body, size = 'md', submit = 'Lưu', danger =
   form.addEventListener('click', e => { if (e.target.closest('[data-close]')) d.close(); });
   form.addEventListener('submit', async e => {
     e.preventDefault();
-    if (!ownsDialog() || submitting) return;
+    if (!ownsDialog() || submitting || (canSubmit && !canSubmit(form))) return;
     if (!onSubmit) return d.close();
     submitting = true;
     const btn = $('[data-submit]', form); errBox.hidden = true; if (btn) btn.disabled = true;

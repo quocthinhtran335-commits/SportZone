@@ -110,9 +110,81 @@ with sync_playwright() as pw:
     reply(page, 1, payment(expiresAt=NOW))
     page.clock.run_for(100)
     assert page.evaluate('paymentCalls.length') == 2
-    expect(page.locator('#qr-countdown')).to_have_text('0:00')
+    expect(page.locator('#payment-heading')).to_have_text('Phiên thanh toán đã hết hạn')
+    expect(page.locator('#qr-code, [data-qr-open], [data-qr-copy], [data-qr-save]')).to_have_count(0)
     assert not errors, errors
-    print('PASS: immediate expiry schedules a status refresh after loading, once per deadline')
+    print('PASS: immediate expiry disables payment and schedules a status refresh once per deadline')
+    context.close()
+
+    # A delayed status request fails after expiry. Do not wait for it to hide
+    # the previous QR, manual transfer instructions or checkout link.
+    context, page, errors = start(browser)
+    almost = '2026-12-18T17:00:03Z'
+    checkout_url = BASE + '/fixture-only'
+    reply(page, 0, payment(expiresAt=almost, checkoutUrl=checkout_url))
+    expect(page.locator('[data-qr-open]')).to_be_visible()
+    expect(page.locator('[data-qr-save]')).to_be_visible()
+    expect(page.locator('[data-qr-copy]').first).to_be_visible()
+    page.clock.run_for(4000)
+    page.wait_for_function("paymentCalls.length === 2")
+    expect(page.locator('#payment-heading')).to_have_text('Phiên thanh toán đã hết hạn')
+    expect(page.locator('#qr-code, [data-qr-open], [data-qr-copy], [data-qr-save]')).to_have_count(0)
+    reply(page, 1, {}, code=409)
+    page.clock.run_for(100)
+    expect(page.locator('#payment-heading')).to_have_text('Phiên thanh toán đã hết hạn')
+    expect(page.locator('#qr-code, [data-qr-open], [data-qr-copy], [data-qr-save]')).to_have_count(0)
+    page.wait_for_function("paymentCalls.length === 3")
+    # The retry delivers the same obsolete expiry; no resurrection.
+    reply(page, 2, payment(expiresAt=almost, checkoutUrl=checkout_url))
+    page.clock.run_for(100)
+    expect(page.locator('#payment-heading')).to_have_text('Phiên thanh toán đã hết hạn')
+    expect(page.locator('#qr-code, [data-qr-open], [data-qr-copy], [data-qr-save]')).to_have_count(0)
+    # A genuinely renewed deadline can be paid. Cover link-only countdown too.
+    page.locator('[data-qr-refresh]').click()
+    page.wait_for_function("paymentCalls.length === 4")
+    reply(page, 3, payment(expiresAt=LATER, checkoutUrl=checkout_url, qrPayload=None))
+    expect(page.locator('[data-qr-open]')).to_be_visible()
+    expect(page.locator('#qr-countdown')).to_be_visible()
+    assert not errors, errors
+    print('PASS: delayed/failed refresh and stale deadline cannot reopen QR; new deadline can')
+    context.close()
+
+    # A malformed server clock on a later poll cannot remove the previously
+    # known, still-valid deadline.
+    context, page, errors = start(browser)
+    reply(page, 0, payment(expiresAt=almost, checkoutUrl=checkout_url))
+    expect(page.locator('[data-qr-open]')).to_be_visible()
+    page.clock.run_for(2100)
+    page.wait_for_function('paymentCalls.length === 2')
+    reply(page, 1, payment(expiresAt=almost, checkoutUrl=checkout_url, serverTime='invalid-clock'))
+    page.clock.run_for(1500)
+    expect(page.locator('#payment-heading')).to_have_text('Phiên thanh toán đã hết hạn')
+    expect(page.locator('#qr-code, [data-qr-open], [data-qr-copy], [data-qr-save]')).to_have_count(0)
+    assert not errors, errors
+    print('PASS: malformed later server clock cannot remove a known expiry')
+    context.close()
+
+    # An observed transfer discrepancy must remove all payment instructions,
+    # even if the client still gets old QR fields from a buffered response.
+    context, page, errors = start(browser)
+    reply(page, 0, payment(expiresAt=LATER, checkoutUrl=checkout_url))
+    expect(page.locator('[data-qr-open]')).to_be_visible()
+    page.clock.run_for(2100)
+    page.wait_for_function("paymentCalls.length === 2")
+    review = payment(expiresAt=LATER, checkoutUrl=checkout_url, reviewRequired=True)
+    reply(page, 1, review)
+    expect(page.locator('#payment-heading')).to_have_text('Giao dịch cần đối soát')
+    expect(page.locator('#qr-code, [data-qr-open], [data-qr-copy], [data-qr-save]')).to_have_count(0)
+    expect(page.locator('#qr-guide-steps')).to_be_hidden()
+    expect(page.locator('[data-qr-refresh]')).to_be_enabled()
+    page.clock.run_for(2100)
+    page.wait_for_function("paymentCalls.length === 3")
+    reply(page, 2, {**review, 'status': 'SUCCESS'})
+    expect(page.locator('#payment-heading')).to_have_text('Thanh toán thành công')
+    expect(page.locator('#qr-content')).to_contain_text('đối soát thêm')
+    expect(page.locator('#qr-code, [data-qr-open], [data-qr-copy], [data-qr-save]')).to_have_count(0)
+    assert not errors, errors
+    print('PASS: transfer review hides every payment action while status continues to update')
     context.close()
 
     context, page, errors = start(browser)

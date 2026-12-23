@@ -28,19 +28,7 @@ function returnBlock(o) {
       if (!o.paid) {
         return '<div class="notice" style="margin-top:16px"><strong>Hoàn hàng:</strong> Đã nhận lại hàng. Đơn chưa thu tiền nên không phát sinh hoàn tiền.</div>';
       }
-      const refunded = r.refund || 0;
-      const pending = r.refundPending || 0;
-      const conPhaiHoan = Math.max(0, o.total - refunded);
-      if (conPhaiHoan === 0) {
-        return `<div class="notice" style="margin-top:16px"><strong>Hoàn hàng:</strong> Đã hoàn xong ${money(refunded)}.</div>`;
-      }
-      const chuaTao = Math.max(0, conPhaiHoan - pending);
-      const parts = [];
-      if (refunded > 0) parts.push(`Đã hoàn ${money(refunded)}.`);
-      else if (pending === 0) parts.push('Chưa hoàn tiền.');
-      if (pending > 0) parts.push(`Đang chờ hoàn ${money(pending)}.`);
-      if (chuaTao > 0) parts.push(`Còn phải hoàn ${money(chuaTao)}.`);
-      return `<div class="notice" style="margin-top:16px"><strong>Hoàn hàng:</strong> ${parts.join(' ')}</div>`;
+      return '<div class="notice" style="margin-top:16px"><strong>Hoàn hàng:</strong> Đã nhận lại hàng.</div>';
     }
     if (r.status === 'RECEIVED') {
       const waitMsg = o.payment === 'cod' && (r.codStatus || o.codStatus) === 'PENDING_RECONCILIATION'
@@ -53,14 +41,34 @@ function returnBlock(o) {
   }
   if (o.statusCode !== 'DELIVERED') return '';
   if (o.returnEligible === false) return `<div class="notice" style="margin-top:16px">${o.deliveredAt ? 'Đơn hàng đã quá thời hạn 7 ngày đổi trả kể từ ngày giao hàng.' : 'Đơn hàng chưa có ngày giao để kiểm tra thời hạn đổi trả. Vui lòng liên hệ cửa hàng để được kiểm tra.'}</div>`;
-  return `<form class="return-form"><h4 style="margin:0 0 8px">Yêu cầu hoàn hàng</h4><input type="hidden" name="id" value="${esc(o.id)}"><div class="return-row"><select name="reasonCode" required aria-label="Lý do hoàn hàng">${returnReasons.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select><input name="reasonNote" maxlength="300" placeholder="Ghi chú thêm (không bắt buộc)" aria-label="Ghi chú hoàn hàng"></div><button class="btn small" style="margin-top:10px">Gửi yêu cầu hoàn hàng</button><p style="margin:8px 0 0"><small>Hoàn toàn bộ đơn. Cửa hàng duyệt xong sẽ nhập kho lại hàng và tạo yêu cầu hoàn tiền cho bạn (nếu đơn đã thu tiền).</small></p></form>`;
+  return `<form class="return-form"><h4 style="margin:0 0 8px">Yêu cầu hoàn hàng</h4><input type="hidden" name="id" value="${esc(o.id)}"><div class="return-row"><select name="reasonCode" required aria-label="Lý do hoàn hàng">${returnReasons.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select><input name="reasonNote" maxlength="300" placeholder="Ghi chú thêm (không bắt buộc)" aria-label="Ghi chú hoàn hàng"></div><button class="btn small" style="margin-top:10px">Gửi yêu cầu hoàn hàng</button><p style="margin:8px 0 0"><small>Hoàn toàn bộ đơn. Cửa hàng duyệt sau khi kiểm tra hàng trả và tạo yêu cầu hoàn tiền cho bạn (nếu đơn đã thu tiền).</small></p></form>`;
+}
+
+// Theo dõi khoản hoàn theo đơn, kể cả khi đơn hủy không có hồ sơ trả hàng.
+function refundBlock(o) {
+  const closed = o.cancelled || o.statusCode === 'RETURNED';
+  // Tương thích với state cũ còn trong bộ nhớ trước khi tải lại API.
+  if (!o.refundSummary && !o.return) return '';
+  const summary = o.refundSummary || {
+    paidAmount: o.paid ? o.total : 0,
+    refunded: o.return?.refund || 0, pending: o.return?.refundPending || 0,
+    remaining: closed && o.paid ? Math.max(0, o.total - (o.return?.refund || 0) - (o.return?.refundPending || 0)) : 0,
+  };
+  const { paidAmount, refunded, pending, remaining } = summary;
+  if (!o.paid || (!refunded && !pending && (!closed || paidAmount <= 0))) return '';
+  const parts = [];
+  if (refunded > 0) parts.push(closed && refunded >= paidAmount ? `Đã hoàn xong ${money(refunded)}.` : `Đã hoàn ${money(refunded)}.`);
+  else if (!pending) parts.push('Chưa hoàn tiền.');
+  if (pending > 0) parts.push(`Đang chờ hoàn ${money(pending)}.`);
+  if (closed && remaining > 0) parts.push(`Còn phải hoàn ${money(remaining)}.`);
+  return `<div class="notice" style="margin-top:16px"><strong>Hoàn tiền:</strong> Đã thu ${money(paidAmount)}. ${parts.join(' ')}</div>`;
 }
 
 export function orders() {
   if (!user()) return title('Đơn hàng của tôi') + requireLogin();
   const os = [...state.data.orders].reverse();
   return title('Đơn hàng của tôi') +
-    `<div class="account-layout">${accountMenu()}<div>${os.length ? os.map(o => `<article class="order"><div class="order-head"><div><h3>#${esc(o.id)}</h3><small>${new Date(o.date).toLocaleString('vi-VN')}</small></div><span class="status">${o.cancelled ? 'Đã hủy' : o.statusCode === 'RETURNED' ? 'Đã trả hàng' : statuses[o.status]}</span></div>${o.items.map(x => `<div class="cart-row">${image({ name: x.name, image: x.image })}<div><h3>${esc(x.name)}</h3><small>Size ${esc(x.size)} · SL ${x.qty}</small>${o.statusCode === 'DELIVERED' ? `<div><a class="link" href="product.html?id=${encodeURIComponent(x.id)}">Viết đánh giá</a></div>` : ''}</div><strong class="price">${money(x.price * x.qty)}</strong></div>`).join('')}<div class="sumline"><span>Tiền hàng</span><span>${money(o.sub)}</span></div><div class="sumline"><span>Giảm giá ${esc(o.coupon)}</span><span>−${money(o.discount)}</span></div><div class="sumline"><span>Giao hàng</span><span>${money(o.shipping)}</span></div><div class="sumline total"><span>Tổng thanh toán</span><span>${money(o.total)}</span></div><p>${esc(o.name)} · ${esc(o.phone)}<br>${esc(o.address)}<br>${esc(Object.hasOwn(paymentLabels, o.payment) ? paymentLabels[o.payment] : o.payment)} · ${o.paid ? 'Đã thu tiền' : o.cancelled ? 'Đã hủy thanh toán' : 'Chưa thu tiền'}</p>${o.note ? `<p>Ghi chú: ${esc(o.note)}</p>` : ''}${o.payment === 'bank' && !o.paid && !o.cancelled && state.data.bank.enabled ? `<div class="notice">${esc(state.data.bank.name)} · ${esc(state.data.bank.account)} · ${esc(state.data.bank.owner)}<br>Nội dung chuyển khoản: ${esc(o.id)}. Chờ cửa hàng kiểm tra nhận tiền.</div>` : ''}${o.payment === 'vietqr' ? `<a class="btn small light" href="payment.html?order=${encodeURIComponent(o.id)}">${o.paid ? 'Xem thanh toán VietQR' : 'Xem mã QR / trạng thái'}</a>` : ''}${o.payment === 'vnpay' ? `<a class="btn small light" href="payment.html?provider=vnpay&order=${encodeURIComponent(o.id)}">${o.paid ? 'Xem giao dịch VNPAY' : o.cancelled ? 'Xem trạng thái VNPAY' : 'Thanh toán / kiểm tra VNPAY'}</a>` : ''}${returnBlock(o)}<div class="track-wrap"><button class="btn small light" data-action="track" data-id="${esc(o.id)}">Theo dõi đơn hàng</button><div class="track-panel" hidden></div></div><div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:20px">${!o.cancelled && o.status < 2 && !o.paid ? `<button class="link" data-action="cancel" data-id="${esc(o.id)}">Hủy đơn</button>` : ''}</div></article>`).join('') : empty('Chưa có đơn hàng', 'Đơn mới sẽ xuất hiện tại đây.', 'products.html', 'Xem sản phẩm')}</div></div>`;
+    `<div class="account-layout">${accountMenu()}<div>${os.length ? os.map(o => `<article class="order"><div class="order-head"><div><h3>#${esc(o.id)}</h3><small>${new Date(o.date).toLocaleString('vi-VN')}</small></div><span class="status">${o.cancelled ? 'Đã hủy' : o.statusCode === 'RETURNED' ? 'Đã trả hàng' : statuses[o.status]}</span></div>${o.items.map(x => `<div class="cart-row">${image({ name: x.name, image: x.image })}<div><h3>${esc(x.name)}</h3><small>Size ${esc(x.size)} · SL ${x.qty}</small>${o.statusCode === 'DELIVERED' ? `<div><a class="link" href="product.html?id=${encodeURIComponent(x.id)}">Viết đánh giá</a></div>` : ''}</div><strong class="price">${money(x.price * x.qty)}</strong></div>`).join('')}<div class="sumline"><span>Tiền hàng</span><span>${money(o.sub)}</span></div><div class="sumline"><span>Giảm giá ${esc(o.coupon)}</span><span>−${money(o.discount)}</span></div><div class="sumline"><span>Giao hàng</span><span>${money(o.shipping)}</span></div><div class="sumline total"><span>Tổng thanh toán</span><span>${money(o.total)}</span></div><p>${esc(o.name)} · ${esc(o.phone)}<br>${esc(o.address)}<br>${esc(Object.hasOwn(paymentLabels, o.payment) ? paymentLabels[o.payment] : o.payment)} · ${o.paid ? 'Đã thu tiền' : o.cancelled ? 'Đã hủy thanh toán' : 'Chưa thu tiền'}</p>${o.note ? `<p>Ghi chú: ${esc(o.note)}</p>` : ''}${o.payment === 'bank' && !o.paid && !o.cancelled && state.data.bank.enabled ? `<div class="notice">${esc(state.data.bank.name)} · ${esc(state.data.bank.account)} · ${esc(state.data.bank.owner)}<br>Nội dung chuyển khoản: ${esc(o.id)}. Chờ cửa hàng kiểm tra nhận tiền.</div>` : ''}${o.payment === 'vietqr' ? `<a class="btn small light" href="payment.html?order=${encodeURIComponent(o.id)}">${o.paid ? 'Xem thanh toán VietQR' : 'Xem mã QR / trạng thái'}</a>` : ''}${o.payment === 'vnpay' ? `<a class="btn small light" href="payment.html?provider=vnpay&order=${encodeURIComponent(o.id)}">${o.paid ? 'Xem giao dịch VNPAY' : o.cancelled ? 'Xem trạng thái VNPAY' : 'Thanh toán / kiểm tra VNPAY'}</a>` : ''}${returnBlock(o)}${refundBlock(o)}<div class="track-wrap"><button class="btn small light" data-action="track" data-id="${esc(o.id)}">Theo dõi đơn hàng</button><div class="track-panel" hidden></div></div><div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:20px">${!o.cancelled && o.status < 2 && !o.paid ? `<button class="link" data-action="cancel" data-id="${esc(o.id)}">Hủy đơn</button>` : ''}</div></article>`).join('') : empty('Chưa có đơn hàng', 'Đơn mới sẽ xuất hiện tại đây.', 'products.html', 'Xem sản phẩm')}</div></div>`;
 }
 
 const orderLabels = { PENDING: 'Chờ xác nhận', PROCESSING: 'Đang chuẩn bị', SHIPPING: 'Đang giao hàng', DELIVERED: 'Đã giao hàng', CANCELLED: 'Đã hủy', RETURNED: 'Đã trả hàng' };

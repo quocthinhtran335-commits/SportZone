@@ -368,13 +368,30 @@ try {
     // Synthetic webhook observations from our fixture account; a mismatched
     // transfer is preserved for manual review, never treated as revenue.
     create_payos_order(1006, 'SZ-REC-TRANSFER', 102, 170000);
-    query("UPDATE QR_Payments SET payment_link_id='payoslinkold00000000000000000006' WHERE payment_id=1006");
+    query("UPDATE QR_Payments SET payment_link_id='payoslinkold00000000000000000006',qr_payload=?,checkout_url=? WHERE payment_id=1006",
+        ['TEST-ONLY-NOT-A-REAL-QR', 'https://example.invalid/pay-fixture']);
+    $beforeTransfer = qr_payment(['id' => 'SZ-REC-TRANSFER'], $customer);
+    check(($beforeTransfer['reviewRequired'] ?? false) === false && $beforeTransfer['qrPayload'] !== null && $beforeTransfer['checkoutUrl'] !== null,
+        'unflagged pending payment remains payable');
     $short = make_webhook(1006, 150000, 'TEST-PARTIAL-6');
     check(payos_webhook($short) === 'reconcile' && payos_webhook($short) === 'reconcile', 'partial transfer is acknowledged idempotently for reconciliation');
     $row = one('SELECT payment_status,failure_reason FROM Payments WHERE payment_id=1006');
     check($row['payment_status'] === 'PENDING' && str_contains($row['failure_reason'], '150000 VND') && str_contains($row['failure_reason'], 'TEST-PARTIAL-6'),
         'partial transfer records actual amount and reference without marking paid');
+    $previousTransport = $GLOBALS['payos_http_transport'];
+    $GLOBALS['payos_http_transport'] = fn() => throw new LogicException('Transfer under review must not start another provider request');
+    foreach ([false, true] as $prepareReview) {
+        $view = qr_payment(['id' => 'SZ-REC-TRANSFER'], $customer, $prepareReview);
+        check($view['reviewRequired'] === true && $view['status'] === 'PENDING'
+            && $view['amount'] === 170000 && $view['qrPayload'] === null && $view['checkoutUrl'] === null && $view['imageUrl'] === null
+            && $view['accountNo'] === null && $view['description'] === null && !array_key_exists('failure_reason', $view),
+            'customer sees safe review status without transfer instructions (' . ($prepareReview ? 'prepare' : 'poll') . ')');
+    }
+    $GLOBALS['payos_http_transport'] = $previousTransport;
     check(payos_webhook(make_webhook(1006, 170000, 'TEST-MATCH-6')) === 'paid', 'a separately verified matching transfer can still be recorded');
+    $paidAfterReview = qr_payment(['id' => 'SZ-REC-TRANSFER'], $customer);
+    check($paidAfterReview['status'] === 'SUCCESS' && $paidAfterReview['reviewRequired'] === true && $paidAfterReview['qrPayload'] === null,
+        'success remains visible and the prior transfer discrepancy remains flagged');
     $extra = make_webhook(1006, 170000, 'TEST-EXTRA-6');
     check(payos_webhook($extra) === 'reconcile' && payos_webhook($short) === 'reconcile' && payos_webhook($extra) === 'reconcile',
         'extra transfer and repeated observations are acknowledged for review');
@@ -385,6 +402,35 @@ try {
         'repeated discrepancy callbacks do not create duplicate tracking');
     check(in_array('SZ-REC-TRANSFER', array_column(a_reconcile()['checks']['payos_reconcile'], 'order_code'), true),
         'PayOS discrepancy remains visible in reconciliation after the order is paid');
+
+    // Recovery itself may discover a partial transfer before any webhook.
+    $partialLookupQr = create_payos_order(1007, 'SZ-REC-PARTIAL-LOOKUP', 102, 170000);
+    $partialLookupId = 'payoslinkpartial0000000000000007';
+    $GLOBALS['payos_http_transport'] = function (string $method, string $path) use ($partialLookupQr, $partialLookupId, $validQrPayload): array {
+        if ($method === 'POST' && $path === '/v2/payment-requests') return ['code' => '231'];
+        if ($method !== 'GET' || $path !== '/v2/payment-requests/' . (int)$partialLookupQr['provider_order_code'] || db()->inTransaction()) {
+            throw new LogicException('Unexpected provider lookup');
+        }
+        return make_lookup([
+            'id' => $partialLookupId, 'orderCode' => (int)$partialLookupQr['provider_order_code'],
+            'amount' => 170000, 'amountPaid' => 150000, 'amountRemaining' => 20000, 'status' => 'PENDING',
+            'currency' => 'VND', 'bin' => 'TESTBANK', 'accountNumber' => 'TESTACCT0001',
+            'description' => $partialLookupQr['description'], 'qrCode' => $validQrPayload,
+            'transactions' => [[
+                'accountNumber' => 'TESTACCT0001', 'amount' => 150000, 'reference' => 'TEST-LOOKUP-PARTIAL-7',
+                'transactionDateTime' => '2026-11-26 11:00:00', 'description' => 'Thanh toan ' . $partialLookupQr['description'],
+            ]],
+        ]);
+    };
+    $partialLookupView = qr_payment(['id' => 'SZ-REC-PARTIAL-LOOKUP'], $customer, true);
+    check($partialLookupView['status'] === 'PENDING' && $partialLookupView['reviewRequired'] === true
+        && $partialLookupView['checkoutUrl'] === null && $partialLookupView['qrPayload'] === null,
+        'signed partial transfer found during 231 recovery never offers another full payment');
+    $lookupIdentity = one('SELECT payment_link_id,qr_payload FROM QR_Payments WHERE payment_id=1007');
+    check($lookupIdentity['payment_link_id'] === $partialLookupId && $lookupIdentity['qr_payload'] === null,
+        'partial lookup stores only verified identity for subsequent authentic webhooks');
+    check(payos_webhook(make_webhook(1007, 170000, 'TEST-LOOKUP-MATCH-7')) === 'paid',
+        'later matching signed webhook remains usable after partial lookup review');
 
     unset($GLOBALS['payos_http_transport']);
 

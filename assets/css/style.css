@@ -611,6 +611,7 @@ img[src$="images/football-adidas-f50-club-white.jpg"],img[src$="images/football-
 .catalog-layout .product-grid{grid-template-columns:repeat(3,1fr)}
 .filters{position:sticky;top:104px;padding:24px;border-radius:var(--r-lg);background:var(--chalk)}
 .filters h3{font-size:16px}
+.filter-toggle{display:none}
 .filters label{display:block;margin-top:18px;font-size:13px;font-weight:600}
 .filters input,.filters select{width:100%;margin-top:8px}
 .filters .link{margin-top:24px}
@@ -945,8 +946,13 @@ details p{margin:12px 0 0}
   .newsletter{flex-direction:column;align-items:flex-start;margin-top:48px}
 
   .catalog-layout{grid-template-columns:1fr}
-  .filters{position:static;display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;padding:20px}
-  .filters h3{grid-column:1/-1}
+  .filters{position:static;padding:12px 20px}
+  .filters h3{display:none}
+  .filter-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;
+    min-height:44px;padding:6px 0;border:0;background:none;text-align:left;font-weight:700}
+  .filter-toggle span{font-size:22px;line-height:1}
+  .filter-fields{display:none;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 14px}
+  .filters.open .filter-fields{display:grid;padding:4px 0 8px}
   .filters label{margin-top:12px}
   .filters .link{margin-top:16px;justify-self:start}
   .catalog-layout .product-grid{grid-template-columns:repeat(2,1fr)}
@@ -960,7 +966,8 @@ details p{margin:12px 0 0}
   .auth{grid-template-columns:1fr;min-height:0;margin:20px 0}
   .auth-picture{display:none}
   .footer{margin-top:64px;padding-top:52px}
-  .footer-grid{grid-template-columns:1fr 1fr;gap:32px}
+  .footer-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:32px}
+  .footer-grid>div{min-width:0;overflow-wrap:anywhere}
   .footer-grid>div:first-child{grid-column:1/-1}
 }
 
@@ -997,7 +1004,9 @@ details p{margin:12px 0 0}
 
   .editorial .copy{padding:30px 24px 34px}
   .newsletter{padding:28px 24px;border-radius:26px}
-  .filters{grid-template-columns:1fr}
+  .filter-fields{grid-template-columns:minmax(0,1fr)}
+  .tabs{flex-wrap:nowrap;max-width:100%;overflow-x:auto;padding:4px 4px 8px;margin-inline:-4px}
+  .tabs .chip{flex:none;white-space:nowrap}
   .results-head select{max-width:170px}
 
   .two{grid-template-columns:1fr;gap:0}
@@ -1016,6 +1025,17 @@ details p{margin:12px 0 0}
   .footnote{flex-direction:column;gap:8px}
   .toast{width:max-content;font-size:13px}
   .empty{padding:56px 20px}
+}
+
+/* Không để tên thương hiệu đẩy các nút điều hướng ra ngoài ở 320–380px. */
+@media (max-width:380px){
+  .nav .brand-text{display:none}
+  .nav .actions{gap:6px}
+  .nav .icon{width:44px;height:44px;flex:none}
+  .footer-grid{column-gap:20px}
+  .nav .brand-mark{width:36px;height:36px}
+  .hero h1{font-size:clamp(32px,10vw,40px)}
+  .searchbar .btn{padding-inline:12px}
 }
 
 /* 7 ── Tôn trọng người dùng muốn giảm chuyển động ─────────────────── */
@@ -1138,7 +1158,13 @@ details p{margin:12px 0 0}
   font-weight:800;
 }
 .sz-chat-note{padding:0 14px 11px;background:#fff;text-align:center;font-size:10px}
-@media(max-width:600px){.sz-chat{right:14px;bottom:14px}.sz-chat-launch{padding:11px 14px}.sz-chat-panel{bottom:62px;height:min(520px,calc(100dvh - 100px))}}
+@media(max-width:600px){
+  .sz-chat{right:14px;bottom:14px}
+  .sz-chat-launch{width:48px;height:48px;padding:0;display:grid;place-items:center}
+  .sz-chat-launch-label{display:none}
+  .sz-chat-panel{bottom:62px;height:min(520px,calc(100dvh - 100px))}
+  .sz-chat-form input{min-width:0}
+}
 @media(prefers-reduced-motion:reduce){.sz-chat-launch{transition:none}}
 
 /* ── Wishlist ───────────────────────────────────────────────── */
@@ -1182,6 +1208,8 @@ details p{margin:12px 0 0}
   flex:0 0 auto;
 }
 .detail-wish.on{background:var(--lime);color:#18211e}
+.wish-unavailable .meta .btn{margin-top:12px;padding:10px 12px;width:100%}
+.wish-unavailable .meta .btn[aria-disabled="true"]{opacity:.65;cursor:wait}
 
 /* ── Order tracking ─────────────────────────────────────────── */
 .track-wrap{margin-top:14px}

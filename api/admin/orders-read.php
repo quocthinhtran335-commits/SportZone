@@ -64,6 +64,19 @@ function shipment_next_for_order(array $order, ?array $payment, ?string $shipSta
     return $next;
 }
 
+// Chi tiết ADMIN/STAFF phải phản ánh cùng điều kiện nhận đơn như a_order_confirm().
+// Chỉ COD đang chờ hoặc phương thức khác đã thu tiền mới được xác nhận.
+function order_confirm_blocked_reason(?array $payment): ?string {
+    $method = $payment['payment_method'] ?? '';
+    $status = $payment['payment_status'] ?? '';
+    if ($method === '') return 'Đơn chưa có thông tin thanh toán.';
+    if ($method === 'COD') {
+        return $status === 'PENDING' ? null
+            : 'Đơn COD không còn ở trạng thái chờ xác nhận. Cần đối soát trước khi xử lý.';
+    }
+    return $status === 'SUCCESS' ? null : 'Đơn chuyển khoản: cần xác nhận đã nhận tiền trước khi xử lý.';
+}
+
 function cod_collection_status(?array $payment): ?string {
     if (!$payment || ($payment['payment_method'] ?? '') !== 'COD') return null;
     $ps = $payment['payment_status'] ?? '';
@@ -145,7 +158,7 @@ function order_detail_staff(string $code): array {
     $ship = one('SELECT shipping_status,carrier_name,tracking_number,shipped_at,estimated_delivery_at,delivered_at FROM Shipments WHERE order_id=?', [$orderId]);
     $track = query('SELECT status_update,created_at FROM Order_Tracking WHERE order_id=? ORDER BY tracking_id DESC', [$orderId])->fetchAll();
     $pending = $o['order_status'] === 'PENDING';
-    $confirm = $pending && (($method === 'COD' && $status === 'PENDING') || $status === 'SUCCESS');
+    $confirmBlocked = $pending ? order_confirm_blocked_reason(['payment_method' => $method, 'payment_status' => $status]) : null;
     return [
         'order' => cast($o, ['order_id'], [], ['created_at', 'delivered_at', 'cancelled_at']),
         'items' => array_map(fn($i) => cast($i, ['quantity']), $items),
@@ -153,10 +166,8 @@ function order_detail_staff(string $code): array {
         'shipment' => $ship ? cast($ship, [], [], ['shipped_at', 'estimated_delivery_at', 'delivered_at']) : null,
         'tracking' => array_map(fn($t) => cast($t, [], [], ['created_at']), $track),
         'allowed' => [
-            'confirm' => $confirm,
-            'confirm_blocked' => $pending && !$confirm ? ($method === 'COD' && $status !== 'PENDING'
-                ? 'Đơn COD đã được đánh dấu chưa thu. Cần đối soát trước khi xử lý.'
-                : ($method ? 'Đơn chuyển khoản: cần xác nhận đã nhận tiền trước khi xử lý.' : 'Đơn chưa có thông tin thanh toán.')) : null,
+            'confirm' => $pending && $confirmBlocked === null,
+            'confirm_blocked' => $confirmBlocked,
             'cancel' => false,
             'ship' => shipment_next_for_order($o, ['payment_method' => $method, 'payment_status' => $status], $ship['shipping_status'] ?? null, false),
         ],
@@ -216,8 +227,12 @@ function order_detail(string $code, array $actor): array {
     if (!$effPay && $payOut) $effPay = end($payOut);
     $codStatus = cod_collection_status($effPay);
     $shipStatus = $ship['shipping_status'] ?? null;
-    $confirmOk = $st === 'PENDING' && $effPay && ($effPay['payment_method'] === 'COD' || $effPay['payment_status'] === 'SUCCESS');
+    $confirmBlocked = $st === 'PENDING' ? order_confirm_blocked_reason($effPay) : null;
     $retRows = query('SELECT * FROM Returns WHERE order_id=? ORDER BY return_id DESC', [$oid])->fetchAll();
+    $returnItems = $retRows ? query('SELECT ri.return_id,ri.return_item_id,ri.order_item_id,ri.quantity,ri.restock_quantity,
+        oi.product_name_snapshot,oi.sku_snapshot,oi.size_snapshot,oi.color_snapshot
+        FROM Return_Items ri JOIN Order_Items oi ON oi.order_item_id=ri.order_item_id
+        WHERE ri.order_id=? ORDER BY ri.return_id,ri.return_item_id', [$oid])->fetchAll(PDO::FETCH_GROUP | PDO::FETCH_ASSOC) : [];
     $returnsOut = [];
     foreach ($retRows as $r) {
         $rf = one("SELECT COALESCE(SUM(CASE WHEN status='SUCCESS' THEN amount ELSE 0 END),0) AS done, COALESCE(SUM(CASE WHEN status='PENDING' THEN amount ELSE 0 END),0) AS pending FROM Refunds WHERE return_id=?", [$r['return_id']]);
@@ -226,14 +241,17 @@ function order_detail(string $code, array $actor): array {
             'refund' => (int)$rf['done'],
             'refund_pending' => (int)$rf['pending'],
             'cod_status' => $codStatus,
+            'items' => array_map(fn($i) => array_merge(cast($i, ['return_item_id', 'order_item_id', 'quantity', 'restock_quantity']), [
+                'default_restock_quantity' => return_default_restock((string)$r['reason'], (int)$i['quantity']),
+            ]), $returnItems[$r['return_id']] ?? []),
             'can_complete' => $isAdmin && $inProgress && $st === 'DELIVERED' && $codStatus !== 'PENDING_RECONCILIATION' && $effPay !== null,
             'can_receive_cod_wait' => $isAdmin && $r['status'] === 'REQUESTED' && $st === 'DELIVERED' && $codStatus === 'PENDING_RECONCILIATION',
             'can_reject' => $isAdmin && $inProgress,
         ]);
     }
     $allowed = [
-        'confirm' => (bool)$confirmOk,
-        'confirm_blocked' => ($st === 'PENDING' && !$confirmOk) ? ($effPay ? 'Đơn chuyển khoản: cần xác nhận đã nhận tiền trước khi xử lý.' : 'Đơn chưa có thông tin thanh toán.') : null,
+        'confirm' => $st === 'PENDING' && $confirmBlocked === null,
+        'confirm_blocked' => $confirmBlocked,
         'cancel' => $isAdmin && in_array($st, ['PENDING', 'PROCESSING'], true) && in_array($shipStatus, [null, 'PENDING', 'CANCELLED'], true),
         'cancel_needs_refund' => $hasSuccess,
         'ship' => shipment_next_for_order($o, $effPay, $shipStatus, $isAdmin),

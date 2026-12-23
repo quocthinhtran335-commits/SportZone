@@ -73,6 +73,36 @@ try {
 
     $pending = order_detail('SZ-COD-PENDING', $admin);
     guard_check($pending['payments'][0]['can_reject'] === false, 'COD pending before delivery hides can_reject');
+    foreach ([$admin, $staff] as $actor) {
+        $pendingAllowed = order_detail('SZ-COD-PENDING', $actor)['allowed'];
+        guard_check($pendingAllowed['confirm'] === true && $pendingAllowed['confirm_blocked'] === null,
+            $actor['role'] . ' can confirm normal pending COD');
+    }
+    // Cờ hiển thị phải khớp API cho cả dữ liệu COD cũ bị ghi sai, kể cả SUCCESS trước giao.
+    foreach (['FAILED', 'CANCELLED', 'SUCCESS'] as $status) {
+        query("UPDATE Payments SET payment_status=?,paid_at=CASE WHEN ?='SUCCESS' THEN UTC_TIMESTAMP() ELSE NULL END WHERE payment_id=9902", [$status, $status]);
+        foreach ([$admin, $staff] as $actor) {
+            $allowed = order_detail('SZ-COD-FAILED-PENDING', $actor)['allowed'];
+            guard_check($allowed['confirm'] === false && str_contains($allowed['confirm_blocked'] ?? '', 'COD'),
+                $actor['role'] . ' cannot confirm legacy COD ' . $status . ' and sees a reason');
+            guard_check($allowed['cancel'] === ($actor['role'] === 'ADMIN'),
+                $actor['role'] . ' retains the correct cancel permission');
+        }
+        guard_rejected(fn() => a_order_confirm(['code' => 'SZ-COD-FAILED-PENDING'], $admin),
+            409, 'COD_RECONCILIATION_REQUIRED', 'Admin API agrees with COD ' . $status . ' flag');
+    }
+    // Không để thay đổi điều kiện COD ảnh hưởng các phương thức đã được xác minh.
+    foreach (['PENDING', 'FAILED', 'CANCELLED', 'SUCCESS'] as $status) {
+        query("UPDATE Payments SET payment_method='BANK_TRANSFER',payment_status=?,paid_at=CASE WHEN ?='SUCCESS' THEN UTC_TIMESTAMP() ELSE NULL END WHERE payment_id=9902", [$status, $status]);
+        foreach ([$admin, $staff] as $actor) {
+            $allowed = order_detail('SZ-COD-FAILED-PENDING', $actor)['allowed'];
+            guard_check($allowed['confirm'] === ($status === 'SUCCESS')
+                && ($allowed['confirm_blocked'] === null) === ($status === 'SUCCESS'),
+                $actor['role'] . ' bank transfer confirmation flag agrees with ' . $status);
+        }
+    }
+    query("UPDATE Payments SET payment_method='COD',payment_status='FAILED',paid_at=NULL WHERE payment_id=9902");
+    guard_check(recon_counts()['cod_failed_active'] >= 2, 'Legacy COD remains visible in reconciliation');
     guard_rejected(
         fn() => a_pay_reject(['paymentId' => 9901, 'reason' => 'too early'], $admin),
         409,

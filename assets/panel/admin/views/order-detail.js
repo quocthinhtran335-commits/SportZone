@@ -98,16 +98,17 @@ function view(d) {
         <div class="top"><strong>Yêu cầu #${r.return_id}</strong><span>${r.status === 'COMPLETED' && r.refund_pending > 0 && !r.refund ? 'Đã nhận lại hàng – đang chờ hoàn tiền' : (RETURN_TEXT[r.status] || r.status)}</span>${codBadge(r.cod_status)}<span class="muted small right">${dt(r.created_at)}</span></div>
         <p class="small" style="margin-top:6px">Lý do khách chọn: ${r.reason}</p>
         ${r.admin_note ? html`<p class="small muted" style="margin-top:4px">Ghi chú của cửa hàng: ${r.admin_note}</p>` : ''}
+        ${r.status === 'COMPLETED' && r.items?.length ? html`<p class="small">Đã nhập lại kho bán được ${num(r.items.reduce((n, i) => n + i.restock_quantity, 0))}/${num(r.items.reduce((n, i) => n + i.quantity, 0))} sản phẩm trả.</p>` : ''}
         ${r.status === 'COMPLETED' && r.refund ? html`<p class="small" style="margin-top:4px">Đã hoàn <strong>${money(r.refund)}</strong> cho khách — doanh thu đã trừ khoản này.</p>` : ''}
         ${r.status === 'COMPLETED' && r.refund_pending ? html`<p class="small" style="margin-top:4px">Đã nhận lại hàng – đang chờ hoàn <strong>${money(r.refund_pending)}</strong> (xác nhận đã chuyển ở mục Thanh toán bên trên).</p>` : ''}
         ${r.status === 'COMPLETED' && !r.refund && !r.refund_pending && r.cod_status === 'NOT_COLLECTED' ? html`<p class="small muted" style="margin-top:4px">Đơn COD đã xác nhận chưa thu tiền nên không tạo khoản hoàn.</p>` : ''}
         ${r.cod_status === 'PENDING_RECONCILIATION' && ['REQUESTED', 'RECEIVED'].includes(r.status) ? html`<div class="notice warn" style="margin-top:10px">Đơn COD đang <strong>chờ đối soát thu tiền</strong>. Chỉ hoàn tất trả hàng sau khi xác nhận <em>Đã nhận tiền</em> hoặc <em>Xác nhận chưa thu COD</em> ở mục Thanh toán bên trên.</div>` : ''}
         ${r.can_receive_cod_wait || r.can_complete || r.can_reject ? html`<div class="od-actions" style="margin:10px 0 0">
           ${r.can_receive_cod_wait ? html`<button class="btn sm" data-act="return-receive">Đã nhận hàng — chờ đối soát COD</button>` : ''}
-          ${r.can_complete ? html`<button class="btn sm primary" data-act="return-approve">${r.cod_status === 'NOT_COLLECTED' ? 'Hoàn tất trả hàng — nhập kho (không hoàn tiền)' : 'Hoàn tất trả hàng — nhập kho &amp; tạo hoàn tiền'}</button>` : ''}
+          ${r.can_complete ? html`<button class="btn sm primary" data-act="return-approve" data-id="${r.return_id}">${r.cod_status === 'NOT_COLLECTED' ? 'Hoàn tất trả hàng (không hoàn tiền)' : 'Hoàn tất trả hàng & hoàn tiền'}</button>` : ''}
           ${r.can_reject ? html`<button class="btn sm danger" data-act="return-reject">Từ chối</button>` : ''}
         </div>` : ''}
-        ${r.can_complete ? html`<p class="muted small mt-s">${r.cod_status === 'NOT_COLLECTED' ? 'Đơn COD đã xác nhận chưa thu tiền: hệ thống chỉ nhập lại kho và chuyển đơn sang “Đã trả hàng”, không tạo khoản hoàn.' : 'Duyệt nghĩa là cửa hàng đã nhận lại hàng: hệ thống tự cộng hàng vào kho và tạo đúng một yêu cầu hoàn tiền ở trạng thái chờ xác nhận.'}</p>` : ''}
+        ${r.can_complete ? html`<p class="muted small mt-s">${r.cod_status === 'NOT_COLLECTED' ? 'Đơn COD đã xác nhận chưa thu tiền: chỉ nhập lại phần hàng còn bán được, không tạo khoản hoàn.' : 'Duyệt nghĩa là cửa hàng đã nhận lại hàng: xác nhận số lượng còn bán được để nhập kho, khoản hoàn tiền được xử lý riêng.'}</p>` : ''}
       </div>`) : html`<p class="muted">Đơn này chưa có yêu cầu hoàn hàng nào.</p>`}</section>
 
     <section class="panel"><div class="panel-head"><h2>Vận chuyển</h2>${a.ship.length ? html`<button class="btn sm right" data-act="ship">Cập nhật</button>` : ''}</div>
@@ -219,9 +220,29 @@ export async function openOrder(code, { onChange } = {}) {
       });
     }
     if (a === 'return-approve') {
-      const codNotCollected = d.cod_status === 'NOT_COLLECTED';
-      if (!await confirmBox({ title: 'Hoàn tất yêu cầu hoàn hàng?', message: codNotCollected ? 'Đơn COD đã xác nhận chưa thu tiền: hệ thống sẽ cộng hàng vào kho và chuyển đơn sang “Đã trả hàng”, KHÔNG tạo yêu cầu hoàn tiền.' : 'Hệ thống sẽ cộng hàng vào kho và tạo đúng một yêu cầu hoàn tiền ở trạng thái chờ xác nhận (nếu đơn đã thu tiền). Đơn chuyển sang “Đã trả hàng”.', ok: 'Hoàn tất trả hàng' })) return;
-      return update(await api.post('return_approve', { code: o().order_code }), codNotCollected ? 'Đã hoàn tất trả hàng (nhập kho, không hoàn tiền)' : 'Đã hoàn tất trả hàng – đang chờ hoàn tiền');
+      const ret = d.returns.find(r => r.return_id === id && r.can_complete);
+      if (!ret || !ret.items?.length) return toast('Thiếu thông tin hàng trả. Hãy tải lại chi tiết đơn.', 'bad');
+      const codNotCollected = ret.cod_status === 'NOT_COLLECTED';
+      const code = o().order_code;
+      return openDialog({
+        title: 'Hoàn tất yêu cầu hoàn hàng #' + code, submit: 'Hoàn tất trả hàng',
+        body: html`<div class="stack">
+          <div class="notice warn">Chỉ nhập kho số lượng đã kiểm tra, còn đủ điều kiện bán. Hàng hỏng hoặc không bán được phải để số nhập kho là 0. ${codNotCollected ? 'Đơn COD đã xác nhận chưa thu, không tạo khoản hoàn.' : 'Số lượng nhập kho không làm thay đổi số tiền phải hoàn cho khách.'}</div>
+          ${ret.items.map(i => html`<div class="paybox"><strong>${i.product_name_snapshot}</strong><p class="small muted">SKU ${i.sku_snapshot} · ${i.size_snapshot}${i.color_snapshot !== 'DEFAULT' ? ' / ' + i.color_snapshot : ''} · SL trả: ${num(i.quantity)}</p>
+            ${field('Số lượng còn bán được', 'restock-' + i.return_item_id, { type: 'number', value: i.default_restock_quantity, required: true, attrs: `min="0" max="${i.quantity}" step="1"` })}</div>`)}
+          <label class="check"><input type="checkbox" name="inspected" value="1" required> Tôi đã nhận và kiểm tra hàng trả, xác nhận số lượng trên thực sự đủ điều kiện bán.</label>
+        </div>`,
+        onSubmit: async (f, v) => {
+          const restock = ret.items.map(i => {
+            const text = v['restock-' + i.return_item_id];
+            const quantity = Number(text);
+            if (text === '' || text == null || !Number.isInteger(quantity) || quantity < 0 || quantity > i.quantity) throw new Error('Số lượng nhập lại phải là số nguyên trong phạm vi hàng trả.');
+            return { returnItemId: i.return_item_id, quantity };
+          });
+          if (!v.inspected) throw new Error('Hãy xác nhận đã kiểm tra hàng trả.');
+          update(await api.post('return_approve', { code, returnId: ret.return_id, restock }), 'Đã hoàn tất trả hàng');
+        },
+      });
     }
     if (a === 'return-reject') {
       return openDialog({

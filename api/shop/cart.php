@@ -41,9 +41,18 @@ function cart_can_buy(array $v, int $qty): bool {
 function cart_rows(?array $u): array {
     if($u) $rows=query('SELECT variant_id,quantity FROM Cart_Items WHERE user_id=? ORDER BY variant_id',[$u['user_id']])->fetchAll();
     else { $rows=[]; foreach(($_SESSION['guest_cart']??[]) as $id=>$qty) $rows[]=['variant_id'=>$id,'quantity'=>$qty]; }
+    // Một lần đọc theo lô thay cho mỗi dòng một SELECT. Giữ thứ tự và số
+    // lượng từ giỏ gốc; không thay đổi các luồng khóa biến thể lúc ghi.
+    $byId = [];
+    $ids = array_values(array_unique(array_column($rows, 'variant_id')));
+    foreach (array_chunk($ids, 500) as $batch) {
+        $marks = implode(',', array_fill(0, count($batch), '?'));
+        $variants = query("SELECT v.*,p.slug,p.name,p.status,c.is_active AS category_active,(SELECT image_url FROM Product_Images i WHERE i.product_id=p.product_id ORDER BY is_primary DESC,i.sort_order,i.image_id LIMIT 1) AS image FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id LEFT JOIN Categories c ON c.category_id=p.category_id WHERE v.variant_id IN ($marks)", $batch)->fetchAll();
+        foreach ($variants as $v) $byId[$v['variant_id']] = $v;
+    }
     $out=[];
     foreach($rows as $r) {
-        $v=one("SELECT v.*,p.slug,p.name,p.status,c.is_active AS category_active,(SELECT image_url FROM Product_Images i WHERE i.product_id=p.product_id ORDER BY i.is_primary DESC,i.sort_order,i.image_id LIMIT 1) AS image FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id LEFT JOIN Categories c ON c.category_id=p.category_id WHERE v.variant_id=?",[$r['variant_id']]);
+        $v=$byId[$r['variant_id']] ?? null;
         if(!$v) continue;
         $image=trim((string)($v['image']??''));
         $issue = cart_purchase_issue($v, (int)$r['quantity']);

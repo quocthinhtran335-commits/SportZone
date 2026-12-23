@@ -10,6 +10,8 @@ function a_inventory(array $actor): array {
     require_staff_or_admin_actor($actor);
     $isAdmin = (($actor['role'] ?? '') === 'ADMIN');
     $price = $isAdmin ? 'v.price,' : '';
+    // Giữ movement_id dưới dạng chuỗi (BIGINT có thể vượt độ chính xác của JS).
+    $version = $isAdmin ? ",CONCAT(v.stock_quantity,':',(SELECT COALESCE(MAX(m.movement_id),0) FROM Inventory_Movements m WHERE m.variant_id=v.variant_id)) AS stock_version" : '';
     $value = $isAdmin ? 'COALESCE(SUM(v.stock_quantity*v.price),0) AS value,' : '';
     [$page, $size, $offset] = page_args(25);
     $low = get_int('low', 5, 0, 10000);
@@ -18,10 +20,11 @@ function a_inventory(array $actor): array {
     if (($c = get_int('category', 0, 0, 2147483647)) > 0) { $where[] = 'p.category_id=?'; $args[] = $c; }
     if (($b = get_int('brand', 0, 0, 2147483647)) > 0) { $where[] = 'p.brand_id=?'; $args[] = $b; }
     $filter = get_enum('filter', ['out', 'low', 'ok', 'inactive', 'mismatch']);
-    if ($filter === 'out') $where[] = 'v.is_active=1 AND v.stock_quantity=0';
-    elseif ($filter === 'low') { $where[] = 'v.is_active=1 AND v.stock_quantity>0 AND v.stock_quantity<=?'; $args[] = $low; }
-    elseif ($filter === 'ok') { $where[] = 'v.is_active=1 AND v.stock_quantity>?'; $args[] = $low; }
-    elseif ($filter === 'inactive') $where[] = 'v.is_active=0';
+    $sellable = "v.is_active=1 AND p.status<>'DISCONTINUED'";
+    if ($filter === 'out') $where[] = $sellable . ' AND v.stock_quantity=0';
+    elseif ($filter === 'low') { $where[] = $sellable . ' AND v.stock_quantity>0 AND v.stock_quantity<=?'; $args[] = $low; }
+    elseif ($filter === 'ok') { $where[] = $sellable . ' AND v.stock_quantity>?'; $args[] = $low; }
+    elseif ($filter === 'inactive') $where[] = "(v.is_active=0 OR p.status='DISCONTINUED')";
     elseif ($filter === 'mismatch') $where[] = 'v.stock_quantity<>' . ledger_sql();
     $w = implode(' AND ', $where);
     $order = ['stock_asc' => 'v.stock_quantity ASC,p.name,v.variant_id', 'stock_desc' => 'v.stock_quantity DESC,p.name,v.variant_id', 'name' => 'p.name,v.variant_id'][get_enum('sort', ['stock_asc', 'stock_desc', 'name']) ?: 'stock_asc'];
@@ -29,14 +32,14 @@ function a_inventory(array $actor): array {
     $rows = query("SELECT v.variant_id,v.sku,v.size,v.color,{$price}v.stock_quantity,v.is_active,p.product_id,p.name AS product_name,p.status AS product_status,c.name AS category_name,b.name AS brand_name,
         (SELECT i.image_url FROM Product_Images i WHERE i.product_id=p.product_id ORDER BY i.is_primary DESC,i.sort_order,i.image_id LIMIT 1) AS image,
         " . ledger_sql() . " AS ledger,
-        (SELECT COALESCE(-SUM(m.quantity_change),0) FROM Inventory_Movements m WHERE m.variant_id=v.variant_id AND m.movement_type='SALE' AND m.created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 30 DAY)) AS sold_30d
+        (SELECT COALESCE(-SUM(m.quantity_change),0) FROM Inventory_Movements m WHERE m.variant_id=v.variant_id AND m.movement_type='SALE' AND m.created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 30 DAY)) AS sold_30d$version
         FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id LEFT JOIN Categories c ON c.category_id=p.category_id LEFT JOIN Brands b ON b.brand_id=p.brand_id
         WHERE $w ORDER BY $order LIMIT $size OFFSET $offset", $args)->fetchAll();
     $rows = array_map(fn($r) => cast($r, ['variant_id', 'price', 'stock_quantity', 'product_id', 'ledger', 'sold_30d'], ['is_active']), $rows);
 
     $s = one('SELECT COUNT(*) AS variants, COALESCE(SUM(v.stock_quantity),0) AS units, ' . $value . '
         COALESCE(SUM(v.stock_quantity=0),0) AS out_count, COALESCE(SUM(v.stock_quantity>0 AND v.stock_quantity<=?),0) AS low_count
-        FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE v.is_active=1 AND p.status<>\'DISCONTINUED\'', [$low]);
+        FROM Product_Variants v JOIN Products p ON p.product_id=v.product_id WHERE ' . $sellable, [$low]);
     $mismatch = (int)one('SELECT COUNT(*) n FROM Product_Variants v WHERE v.stock_quantity<>' . ledger_sql())['n'];
     $out = paged($rows, $total, $page, $size);
     $out['summary'] = ['variants' => (int)$s['variants'], 'units' => (int)$s['units'], 'out' => (int)$s['out_count'], 'low' => (int)$s['low_count'], 'mismatch' => $mismatch, 'lowThreshold' => $low];
@@ -63,7 +66,7 @@ function a_inventory_history(array $actor): array {
 
 // Gọi trong tx sau khi khóa biến thể. Chỉ khóa chính mới quyết định ai được ghi;
 // nếu giao dịch thất bại, yêu cầu cũng bị hủy để lần gửi lại có thể thực hiện.
-function stock_request_replayed(string $key, int $actor, int $id, string $mode, int $qty, ?string $note): bool {
+function stock_request_replayed(string $key, int $actor, int $id, string $mode, int $qty, ?string $note, ?string $expectedVersion): bool {
     $legacy = one('SELECT variant_id,created_by,movement_type,quantity_change,note
         FROM Inventory_Movements WHERE event_key=?
         AND NOT EXISTS (SELECT 1 FROM Inventory_Requests WHERE request_key=?)', ['adm-' . $key, $key]);
@@ -78,18 +81,19 @@ function stock_request_replayed(string $key, int $actor, int $id, string $mode, 
     }
 
     try {
-        query('INSERT INTO Inventory_Requests (request_key,actor_user_id,variant_id,mode,quantity,note) VALUES (?,?,?,?,?,?)',
-            [$key, $actor, $id, $mode, $qty, $note]);
+        query('INSERT INTO Inventory_Requests (request_key,actor_user_id,variant_id,mode,quantity,note,expected_stock_version) VALUES (?,?,?,?,?,?,?)',
+            [$key, $actor, $id, $mode, $qty, $note, $expectedVersion]);
         return false;
     } catch (PDOException $e) {
         if ((int)($e->errorInfo[1] ?? 0) !== 1062) throw $e;
     }
 
     // Đọc bản đã commit sau khi chờ khóa UNIQUE, không dùng snapshot cũ.
-    $saved = one('SELECT actor_user_id,variant_id,mode,quantity,note,processed_at FROM Inventory_Requests WHERE request_key=? FOR UPDATE', [$key]);
+    $saved = one('SELECT actor_user_id,variant_id,mode,quantity,note,expected_stock_version,processed_at FROM Inventory_Requests WHERE request_key=? FOR UPDATE', [$key]);
     if (!$saved || $saved['processed_at'] === null || (int)$saved['actor_user_id'] !== $actor
         || (int)$saved['variant_id'] !== $id || $saved['mode'] !== $mode
-        || (int)$saved['quantity'] !== $qty || $saved['note'] !== $note) {
+        || (int)$saved['quantity'] !== $qty || $saved['note'] !== $note
+        || $saved['expected_stock_version'] !== $expectedVersion) {
         fail('Mã yêu cầu đã được sử dụng cho thao tác khác. Hãy kiểm tra lịch sử kho.', 409, 'STOCK_KEY_CONFLICT');
     }
     return true;
@@ -103,19 +107,41 @@ function a_stock_adjust(array $d, array $admin): array {
     if (!preg_match('/^[A-Za-z0-9_-]+$/', $key)) fail('Mã yêu cầu không hợp lệ.');
     $note = $mode === 'count' ? str_in($d, 'note', 500, 3, 'Lý do điều chỉnh') : str_opt($d, 'note', 500, 'Ghi chú');
     $qty = $mode === 'receipt' ? num_in($d, 'quantity', 1, 1000000, 'Số lượng nhập') : num_in($d, 'quantity', 0, 1000000, 'Số lượng thực tế');
-    return tx(function () use ($id, $mode, $key, $note, $qty, $admin) {
+    $expectedVersion = $mode === 'count' ? ($d['expectedStockVersion'] ?? null) : null;
+    if ($expectedVersion !== null && (!is_string($expectedVersion) || !preg_match('/^(0|[1-9][0-9]{0,9}):(0|[1-9][0-9]{0,18})$/D', $expectedVersion))) {
+        fail('Phiên bản tồn không hợp lệ. Hãy tải lại danh sách kho.', 422, 'STOCK_VERSION_INVALID');
+    }
+    return tx(function () use ($id, $mode, $key, $note, $qty, $admin, $expectedVersion) {
         $v = one('SELECT variant_id,stock_quantity FROM Product_Variants WHERE variant_id=? FOR UPDATE', [$id]);
         if (!$v) fail('Không tìm thấy biến thể.', 404);
         $stock = (int)$v['stock_quantity'];
-        if (stock_request_replayed($key, (int)$admin['user_id'], $id, $mode, $qty, $note)) {
+        if (stock_request_replayed($key, (int)$admin['user_id'], $id, $mode, $qty, $note, $expectedVersion)) {
             // Sau lần ghi đầu có thể đã bán hoặc nhập thêm. Luôn trả về tồn hiện tại.
             return ['variantId' => $id, 'stock' => $stock, 'duplicate' => true];
         }
-        // Kiểm kê: số thực tế là sự thật. Dòng điều chỉnh tính theo SỔ KHO (tổng movement) để sau khi lưu,
-        // cả stock_quantity lẫn sổ kho cùng bằng số thực tế — kể cả khi trước đó hai số này đang lệch nhau.
-        $ledger = (int)one('SELECT COALESCE(SUM(quantity_change),0) AS s FROM Inventory_Movements WHERE variant_id=?', [$id])['s'];
-        if ($mode === 'receipt') { $delta = $qty; $new = $stock + $qty; }
-        else { $delta = $qty - $ledger; $new = $qty; }
+        if ($mode === 'receipt') {
+            $ledger = $stock; // Phiếu nhập là phép cộng, không cần kiểm tra phiên bản.
+            $delta = $qty;
+            $new = $stock + $qty;
+        } else {
+            // Phiếu đã xử lý được nhận diện ở trên, trước khi kiểm tra phiên bản mới.
+            // Các luồng bán/nhập/hủy/trả hàng đều khóa biến thể trước khi ghi sổ.
+            // Đọc dữ liệu hiện tại dưới khóa, không dùng snapshot cũ của transaction.
+            if ($expectedVersion === null) fail('Phiếu kiểm kê chưa có phiên bản tồn. Đóng phiếu, tải lại kho và kiểm đếm lại.', 409, 'STOCK_VERSION_REQUIRED');
+            $ledgerRow = one('SELECT COALESCE(SUM(quantity_change),0) AS s, COALESCE(MAX(movement_id),0) AS last_movement
+                FROM Inventory_Movements WHERE variant_id=? FOR UPDATE', [$id]);
+            $ledger = (int)$ledgerRow['s'];
+            $currentVersion = $stock . ':' . (string)$ledgerRow['last_movement'];
+            if ($expectedVersion !== $currentVersion) {
+                $oldStock = explode(':', $expectedVersion, 2)[0];
+                fail('Tồn kho đã biến động từ lúc mở phiếu (tồn đã xem: ' . $oldStock . ', hiện tại: ' . $stock
+                    . '). Đóng phiếu, kiểm đếm lại và mở phiếu mới.', 409, 'STOCK_CHANGED');
+            }
+            // Khi phiên bản khớp, tính điều chỉnh theo sổ kho để đồng bộ cả tồn và sổ
+            // về số đếm thực tế, kể cả khi trước đó chúng đang lệch nhau.
+            $delta = $qty - $ledger;
+            $new = $qty;
+        }
         if ($mode === 'count' && $new === $stock && $delta === 0) fail('Số lượng thực tế trùng với tồn hiện tại, không cần điều chỉnh.');
         if ($new < 0) fail('Tồn kho không được âm.');
         query('UPDATE Product_Variants SET stock_quantity=? WHERE variant_id=?', [$new, $id]);

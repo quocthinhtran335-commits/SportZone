@@ -25,22 +25,20 @@ function state(bool $consumeMergeWarning = true): array {
          WHERE r.status = 'APPROVED'
          ORDER BY r.review_id", [$u['user_id'] ?? null]
     )->fetchAll();
-    $wish = $u ? array_column(
-        query(
-            "SELECT p.slug
-             FROM Wishlists w
-             JOIN Products p ON p.product_id = w.product_id
-             JOIN Categories c ON c.category_id = p.category_id
-             WHERE w.user_id = ? AND p.status = 'ACTIVE' AND c.is_active = 1
-             ORDER BY w.created_at DESC, p.product_id",
-            [$u['user_id']]
-        )->fetchAll(),
-        'slug'
-    ) : [];
+    // Giữ các dòng đã lưu của chính tài khoản, kể cả khi sản phẩm không còn
+    // trong danh mục. Chỉ cần tên/mã để khách nhận biết và gỡ, không công bố
+    // giá, tồn kho hay ảnh của hàng ẩn.
+    $wishItems = $u ? query(
+        "SELECT p.slug AS id,p.name
+         FROM Wishlists w JOIN Products p ON p.product_id=w.product_id
+         WHERE w.user_id=? ORDER BY w.created_at DESC,p.product_id",
+        [$u['user_id']]
+    )->fetchAll() : [];
+    $wish = array_column($wishItems, 'id');
     return ['publicOffers'=>public_offers($u),
         'cartLimit'=>['lines'=>CART_MAX_LINES,'units'=>CART_MAX_UNITS],
         'checkoutDraftScope'=>$u ? hash('sha256', 'sportzone-checkout-draft-v1:' . (int)$u['user_id'] . ':' . $_SESSION['csrf']) : null,
-        'csrf'=>$_SESSION['csrf'],'user'=>$u?['id'=>(int)$u['user_id'],'email'=>$u['email'],'name'=>$u['full_name'],'phone'=>$u['phone']??'','address'=>$addr['address_line']??'','role'=>$u['role'],'emailVerified'=>$u['email_verified_at']!==null]:null,'categories'=>categories(),'products'=>catalog(),'cart'=>$cart,'cartFingerprint'=>cart_fingerprint($cart,$code,$t),'wishlist'=>$wish,'coupon'=>$code,'totals'=>$t,'warning'=>$warning,'orders'=>$u?order_list($u):[],'reviews'=>array_map(fn($r)=>['product'=>$r['slug'],'isMine'=>(bool)$r['is_mine'],'name'=>$r['full_name'],'rating'=>(int)$r['rating'],'text'=>$r['comment'],'date'=>str_replace(' ','T',$r['created_at']).'Z'],$reviews),'bank'=>$config['bank'],'vnpay'=>['enabled'=>vnpay_ready(),'sandbox'=>strpos($config['vnpay']['payment_url'],'https://sandbox.')===0],'vietqr'=>['enabled'=>qr_ready(),'automatic'=>$config['vietqr']['provider']==='payos','bankName'=>$config['vietqr']['bank_name']]];
+        'csrf'=>$_SESSION['csrf'],'user'=>$u?['id'=>(int)$u['user_id'],'email'=>$u['email'],'name'=>$u['full_name'],'phone'=>$u['phone']??'','address'=>$addr['address_line']??'','role'=>$u['role'],'emailVerified'=>$u['email_verified_at']!==null]:null,'categories'=>categories(),'products'=>catalog(),'cart'=>$cart,'cartFingerprint'=>cart_fingerprint($cart,$code,$t),'wishlist'=>$wish,'wishlistItems'=>$wishItems,'coupon'=>$code,'totals'=>$t,'warning'=>$warning,'orders'=>$u?order_list($u):[],'reviews'=>array_map(fn($r)=>['product'=>$r['slug'],'isMine'=>(bool)$r['is_mine'],'name'=>$r['full_name'],'rating'=>(int)$r['rating'],'text'=>$r['comment'],'date'=>str_replace(' ','T',$r['created_at']).'Z'],$reviews),'bank'=>$config['bank'],'vnpay'=>['enabled'=>vnpay_ready(),'sandbox'=>strpos($config['vnpay']['payment_url'],'https://sandbox.')===0],'vietqr'=>['enabled'=>qr_ready(),'automatic'=>$config['vietqr']['provider']==='payos','bankName'=>$config['vietqr']['bank_name']]];
 }
 
 // Không công bố mã riêng của khách. coupon_calc vẫn xét điều kiện đơn hàng khi áp mã.

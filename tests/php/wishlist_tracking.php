@@ -76,6 +76,22 @@ try {
     rejected(fn() => wishlist_toggle(['product' => 'p-test-2'], $u1), 404, 'không thêm được sản phẩm đang ẩn');
     rejected(fn() => wishlist_toggle(['product' => 'khong-ton-tai'], $u1), 404, 'không thêm được sản phẩm không tồn tại');
 
+    // Mục đã lưu nhưng bị ẩn vẫn xuất hiện riêng để khách có thể gỡ.
+    query("INSERT INTO Wishlists (user_id,product_id) VALUES (9001,9002),(9002,9001)");
+    $state = state();
+    check($state['wishlist'] === ['p-test-2'] && $state['wishlistItems'] === [['id'=>'p-test-2','name'=>'Sản phẩm 2']],
+        'Chỉ trả mục yêu thích ẩn của tài khoản hiện tại để gỡ');
+    check(!in_array('p-test-2', array_column($state['products'], 'id'), true),
+        'Mục yêu thích ẩn không được công bố trong danh mục');
+    $state = wishlist_toggle(['product' => 'p-test-2', 'removeOnly' => true], $u1);
+    check($state['wishlist'] === [] && $state['wishlistItems'] === [],
+        'Gỡ sản phẩm ẩn qua thao tác chỉ xóa');
+    query("UPDATE Products SET status='ACTIVE' WHERE product_id=9002");
+    $state = wishlist_toggle(['product' => 'p-test-2', 'removeOnly' => true], $u1);
+    check($state['wishlist'] === [] && (int)one('SELECT COUNT(*) n FROM Wishlists WHERE user_id=9002')['n'] === 1,
+        'Gửi lại thao tác gỡ không thêm lại hàng vừa mở bán hoặc ảnh hưởng tài khoản khác');
+    query("UPDATE Products SET status='HIDDEN' WHERE product_id=9002");
+
     $track = order_track('SZ-TEST-1', $u1);
     check($track['status'] === 'SHIPPING', 'trả đúng trạng thái đơn');
     check($track['shipment']['carrier'] === 'GHN' && $track['shipment']['trackingNumber'] === 'GHN123456', 'trả đúng carrier và mã vận đơn');

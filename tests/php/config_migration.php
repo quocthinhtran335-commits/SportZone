@@ -200,8 +200,9 @@ try {
             '06_migrations_and_ops.sql',
             '07_inventory_requests.sql',
             '08_review_schema.sql',
+            '09_inventory_count_version.sql',
         ],
-        'migrate_discover finds numbered upgrade SQL files 03..08'
+        'migrate_discover finds numbered upgrade SQL files 03..09'
     );
 
     // So sánh cài mới với nâng cấp DB có dữ liệu nhưng chưa có bảng yêu cầu C09.
@@ -223,7 +224,7 @@ try {
     $run1 = migrate_run(['mode' => 'apply']);
     check($run1['applied'] === $expectedVersions, 'first migrate_run applies all discovered migrations');
     check($run1['skipped'] === [], 'first migrate_run skips none');
-    check(one('SHOW CREATE TABLE Inventory_Requests')['Create Table'] === $requestSchema, 'migration 07 matches the fresh-install Inventory_Requests schema');
+    check(one('SHOW CREATE TABLE Inventory_Requests')['Create Table'] === $requestSchema, 'migrations 07 + 09 match the fresh-install Inventory_Requests schema');
 
     $actualReviewIndexes = query("SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX
         FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA=DATABASE()

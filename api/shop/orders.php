@@ -32,7 +32,7 @@ function order_track(string $code,array $u): array {
 function order_list(array $u): array {
     // Tách các quan hệ một-nhiều: không nhân dòng hàng khi một đơn có nhiều lần hoàn.
     $userId = $u['user_id'];
-    $rows = query("SELECT o.*, p.payment_method, p.payment_status, p.request_key,
+    $rows = query("SELECT o.*, p.payment_method, p.payment_status, p.request_key, p.amount AS payment_amount,
             s.delivered_at AS shipment_delivered_at, r.status AS return_status, r.reason, r.admin_note
         FROM Orders o
         LEFT JOIN Shipments s ON s.order_id = o.order_id
@@ -79,15 +79,25 @@ function order_list(array $u): array {
             else $codStatus='PENDING_RECONCILIATION';
         }
         $orderId = $o['order_id'];
+        $paidAmount = $o['payment_status'] === 'SUCCESS' ? (int)$o['payment_amount'] : 0;
+        $refunded = (int)($refunds[$orderId]['done'] ?? 0);
+        $pendingRefund = (int)($refunds[$orderId]['pending'] ?? 0);
+        // Hoàn tiền độc lập với yêu cầu trả hàng, dùng số tiền đã thu thực tế.
+        // Đơn còn hoạt động có thể hoàn một phần nhưng không mặc nhiên nợ toàn bộ tiền.
+        $refundSummary = [
+            'paidAmount'=>$paidAmount, 'refunded'=>$refunded, 'pending'=>$pendingRefund,
+            'remaining'=>in_array($o['order_status'], ['CANCELLED','RETURNED'], true)
+                ? max(0, $paidAmount - $refunded - $pendingRefund) : 0,
+        ];
         $ret = $o['return_status'] === null ? null : [
             'status'=>$o['return_status'], 'reason'=>$o['reason'], 'note'=>$o['admin_note'],
-            'refund'=>(int)($refunds[$orderId]['done'] ?? 0),
-            'refundPending'=>(int)($refunds[$orderId]['pending'] ?? 0), 'codStatus'=>$codStatus,
+            'refund'=>$refunded,
+            'refundPending'=>$pendingRefund, 'codStatus'=>$codStatus,
         ];
         $deliveredAt = $o['delivered_at'] ?: $o['shipment_delivered_at'];
         $returnEligible=$o['order_status']==='DELIVERED' && $deliveredAt!==null && strtotime($deliveredAt.' UTC')+7*86400>=time();
         $items = $itemsByOrder[$orderId] ?? [];
-        $out[]=['id'=>$o['order_code'],'user'=>(int)$o['user_id'],'date'=>str_replace(' ','T',$o['created_at']).'Z','deliveredAt'=>$deliveredAt?str_replace(' ','T',$deliveredAt).'Z':null,'returnEligible'=>$returnEligible,'status'=>$statuses[$o['order_status']],'statusCode'=>$o['order_status'],'cancelled'=>$o['order_status']==='CANCELLED','paid'=>$o['payment_status']==='SUCCESS','payment'=>preg_match('/^(vietqr|payos)-/',$o['request_key']??'')?'vietqr':(['COD'=>'cod','BANK_TRANSFER'=>'bank','VN_PAY'=>'vnpay'][$o['payment_method']]??'bank'),'paymentStatus'=>$o['payment_status'],'codStatus'=>$codStatus,'name'=>$o['recipient_name'],'phone'=>$o['recipient_phone'],'address'=>$o['shipping_address'],'note'=>$o['customer_note'],'coupon'=>$o['coupon_code_snapshot']??'','sub'=>(int)$o['total_amount'],'discount'=>(int)$o['discount_amount'],'shipping'=>(int)$o['shipping_fee'],'total'=>(int)$o['final_amount'],'return'=>$ret,'items'=>array_map(fn($i)=>['orderItemId'=>(int)$i['order_item_id'],'id'=>$i['slug'],'name'=>$i['product_name_snapshot'],'size'=>$i['size_snapshot'].($i['color_snapshot']==='DEFAULT'?'':' / '.$i['color_snapshot']),'qty'=>(int)$i['quantity'],'price'=>(int)$i['unit_price'],'image'=>product_image_url_or_placeholder($i['image'])],$items)];
+        $out[]=['id'=>$o['order_code'],'user'=>(int)$o['user_id'],'date'=>str_replace(' ','T',$o['created_at']).'Z','deliveredAt'=>$deliveredAt?str_replace(' ','T',$deliveredAt).'Z':null,'returnEligible'=>$returnEligible,'status'=>$statuses[$o['order_status']],'statusCode'=>$o['order_status'],'cancelled'=>$o['order_status']==='CANCELLED','paid'=>$o['payment_status']==='SUCCESS','payment'=>preg_match('/^(vietqr|payos)-/',$o['request_key']??'')?'vietqr':(['COD'=>'cod','BANK_TRANSFER'=>'bank','VN_PAY'=>'vnpay'][$o['payment_method']]??'bank'),'paymentStatus'=>$o['payment_status'],'codStatus'=>$codStatus,'name'=>$o['recipient_name'],'phone'=>$o['recipient_phone'],'address'=>$o['shipping_address'],'note'=>$o['customer_note'],'coupon'=>$o['coupon_code_snapshot']??'','sub'=>(int)$o['total_amount'],'discount'=>(int)$o['discount_amount'],'shipping'=>(int)$o['shipping_fee'],'total'=>(int)$o['final_amount'],'return'=>$ret,'refundSummary'=>$refundSummary,'items'=>array_map(fn($i)=>['orderItemId'=>(int)$i['order_item_id'],'id'=>$i['slug'],'name'=>$i['product_name_snapshot'],'size'=>$i['size_snapshot'].($i['color_snapshot']==='DEFAULT'?'':' / '.$i['color_snapshot']),'qty'=>(int)$i['quantity'],'price'=>(int)$i['unit_price'],'image'=>product_image_url_or_placeholder($i['image'])],$items)];
     }
     return $out;
 }

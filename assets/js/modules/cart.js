@@ -55,6 +55,7 @@ export function updateSummary() {
     if (form) {
       const nextFingerprint = state.data.cartFingerprint || '';
       const nextTotal = state.data.totals?.total ?? '';
+      const previousTotal = form.dataset.checkoutTotal;
       const fingerprint = form.elements.expectedCartFingerprint;
       const total = form.elements.expectedTotal;
       if (fingerprint) fingerprint.value = nextFingerprint;
@@ -63,8 +64,10 @@ export function updateSummary() {
       form.dataset.checkoutTotal = String(nextTotal);
       const confirmation = form.querySelector('[data-checkout-confirm]');
       if (confirmation) confirmation.checked = false;
+      const methodNotice = typeof window.syncCheckoutPaymentMethods === 'function'
+        ? window.syncCheckoutPaymentMethods(form, nextTotal, previousTotal) : '';
       const formError = $('#form-error');
-      if (formError) formError.textContent = '';
+      if (formError) formError.textContent = methodNotice || '';
     }
   }
 }

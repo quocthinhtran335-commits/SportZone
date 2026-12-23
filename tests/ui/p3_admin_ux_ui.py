@@ -15,6 +15,23 @@ def account(i):
             'role': 'CUSTOMER', 'status': 'ACTIVE', 'order_count': 0}
 
 
+def return_detail(completed):
+    return {'order': {'order_code': 'TEST-RETURN', 'order_status': 'RETURNED' if completed else 'DELIVERED',
+                      'created_at': '2026-12-23T00:00:00Z', 'total_amount': 300000, 'final_amount': 330000,
+                      'shipping_fee': 30000, 'discount_amount': 0},
+            'allowed': {'confirm': False, 'ship': [], 'cancel': False}, 'items': [], 'payments': [], 'refunds': [],
+            'tracking': [], 'shipment': None, 'cod_status': 'NOT_COLLECTED',
+            'returns': [{'return_id': 7, 'reason': '[DEFECT] Kiểm thử', 'status': 'COMPLETED' if completed else 'REQUESTED',
+                         'cod_status': 'NOT_COLLECTED', 'can_complete': not completed, 'items': [
+                             {'return_item_id': 11, 'product_name_snapshot': 'Giày thử A', 'sku_snapshot': 'A-42',
+                              'size_snapshot': '42', 'color_snapshot': 'DEFAULT', 'quantity': 2,
+                              'restock_quantity': 1 if completed else 0, 'default_restock_quantity': 0},
+                             {'return_item_id': 12, 'product_name_snapshot': 'Giày thử B', 'sku_snapshot': 'B-43',
+                              'size_snapshot': '43', 'color_snapshot': 'DEFAULT', 'quantity': 1,
+                              'restock_quantity': 0, 'default_restock_quantity': 0}
+                         ]}]}
+
+
 def start(browser, view, staff=False, deferred=False):
     page = browser.new_page()
     errors = []
@@ -70,10 +87,11 @@ def start(browser, view, staff=False, deferred=False):
                 'brands': {'rows': []},
                 'orders': empty_list,
                 'returns': {'rows': [] if modes['approved'] else [
-                    {'order_code': 'TEST-RETURN', 'recipient_name': 'Đơn giả', 'reason': 'Kiểm thử',
+                    {'order_code': 'TEST-RETURN', 'recipient_name': 'Đơn giả', 'reason': '[DEFECT] Kiểm thử',
                      'status': 'REQUESTED', 'cod_status': 'NOT_COLLECTED'}]},
                 'category_delete': {},
-                'return_approve': {},
+                'order': return_detail(modes['approved']),
+                'return_approve': return_detail(modes['approved']),
             }
             return route.fulfill(json={'ok': True, 'data': data[action]})
         path = (ROOT / url.path.lstrip('/')).resolve()
@@ -159,13 +177,26 @@ def returns(browser):
     page, errors, calls, _ = start(browser, 'orders')
     approve = page.locator('[data-rapprove]')
     approve.click()
-    expect(approve).to_be_disabled()
-    page.locator('#confirm button[value=no]').click()
-    expect(approve).to_be_enabled()
-    approve.click()
-    page.locator('#confirm button[value=yes]').click()
+    action = page.locator('#drawer [data-act=return-approve]')
+    action.click()
+    dlg = page.locator('#dlg')
+    expect(dlg.locator('[name=restock-11]')).to_have_value('0')
+    expect(dlg.locator('[name=restock-12]')).to_have_value('0')
+    dlg.get_by_role('button', name='Hủy', exact=True).click()
+    expect(dlg).not_to_be_visible()
+    assert not calls['return_approve']
+    expect(action).to_be_enabled()
+    action.click()
+    dlg.locator('[name=restock-11]').fill('3')
+    dlg.locator('[name=inspected]').check()
+    dlg.locator('[data-submit]').click()
+    assert not calls['return_approve'], 'Out-of-range quantity must not submit'
+    dlg.locator('[name=restock-11]').fill('1')
+    dlg.locator('[data-submit]').click()
     expect(approve).to_have_count(0)
-    assert calls['return_approve'] == [{'code': 'TEST-RETURN'}] and not errors, errors
+    assert calls['return_approve'] == [{'code': 'TEST-RETURN', 'returnId': 7, 'restock': [
+        {'returnItemId': 11, 'quantity': 1}, {'returnItemId': 12, 'quantity': 0}]}] and not errors, errors
+    expect(page.locator('#drawer')).to_contain_text('Đã nhập lại kho bán được 1/3')
     page.close()
 
 
@@ -177,7 +208,7 @@ if __name__ == '__main__':
             ('staff logout checks transport, HTTP status and response before redirect', lambda: logout(browser, True)),
             ('user drawer ignores stale response; copy does not dismiss temporary password', lambda: user_drawer(browser)),
             ('categories show retry after error and lock deletion before confirmation', lambda: categories(browser)),
-            ('return approval locks while awaiting confirmation and unlocks on cancel', lambda: returns(browser)),
+            ('return approval requires per-line sellable quantities and releases on cancel', lambda: returns(browser)),
         ]:
             run()
             print('PASS:', name, flush=True)

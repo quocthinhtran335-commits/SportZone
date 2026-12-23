@@ -262,6 +262,34 @@ function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array
 
     $status = strtoupper((string)($d['status'] ?? ''));
 
+    // A signed lookup can get here before the corresponding webhook. A
+    // recipient/description/reference-verified partial or extra transfer is
+    // already evidence to stop soliciting payment, even when the remote link
+    // is still PENDING. Retain only the verified identity for future webhooks.
+    // Do not trust unverified transactions or recognize any collected amount.
+    $observations = [];
+    foreach ($d['transactions'] as $transfer) {
+        $actual = qr_amount($transfer['amount'] ?? null);
+        if ($actual !== null && $actual > 0 && payos_matches_transfer($transfer, $qr, $actual)) {
+            $observations[$transfer['reference'] . ':' . $actual] = $transfer;
+        }
+    }
+    $multiple = count(array_unique(array_column($observations, 'reference'))) > 1;
+    $discrepancy = false;
+    foreach ($observations as $transfer) {
+        $actual = qr_amount($transfer['amount']);
+        if (!$multiple && $actual === $expectedAmount) continue;
+        $discrepancy = true;
+        $detail = $actual !== $expectedAmount ? 'Số tiền thực nhận không khớp đơn hàng.' : 'Có nhiều khoản chuyển cho cùng một đơn hàng.';
+        payos_flag_transfer_in_tx($order, $payment, $detail, $actual, $transfer['reference'], $transfer['transactionDateTime']);
+    }
+    if ($discrepancy) {
+        if (empty($qr['payment_link_id'])) {
+            query('UPDATE QR_Payments SET payment_link_id=? WHERE payment_id=?', [$linkId, $payment['payment_id']]);
+        }
+        return $unverifiedMsg;
+    }
+
     // Case 1 — Verified PAID via one matching transaction
     if ($status === 'PAID') {
         $transactions = $d['transactions'] ?? null;
@@ -341,7 +369,9 @@ function payos_apply_created_in_tx(array $payment, array $d): void {
     query('UPDATE QR_Payments SET payment_link_id=?,description=?,qr_payload=?,checkout_url=? WHERE payment_id=?', [
         $d['paymentLinkId'], $d['description'], $d['qrCode'], 'https://pay.payos.vn/web/' . $d['paymentLinkId'], $payment['payment_id'],
     ]);
-    query('UPDATE Payments SET failure_reason=NULL WHERE payment_id=?', [$payment['payment_id']]);
+    if (!payos_has_transfer_issue($payment)) {
+        query('UPDATE Payments SET failure_reason=NULL WHERE payment_id=?', [$payment['payment_id']]);
+    }
 }
 
 function payos_create_link(array $order, array $payment, array $qr): ?string {

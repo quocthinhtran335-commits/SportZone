@@ -1,5 +1,5 @@
 // Chức năng 14 — Đơn hàng và thanh toán. Thao tác chi tiết nằm trong ngăn bên (order-detail.js).
-import { api, html, mount, $, toast, confirmBox, openDialog, textarea, money, num, dt, vnToday, table, pager, tabs, field, select, badge, orderBadge, payBadge, shipBadge, METHOD_LABEL, ORDER_LABEL, PAY_LABEL, SHIP_LABEL } from '../../shared/core.js';
+import { api, html, mount, $, toast, openDialog, textarea, money, num, dt, vnToday, table, pager, tabs, field, select, badge, orderBadge, payBadge, shipBadge, METHOD_LABEL, ORDER_LABEL, PAY_LABEL, SHIP_LABEL } from '../../shared/core.js';
 import { loadRegion, exportButton } from '../../shared/load-region.js';
 import { openOrder } from './order-detail.js';
 
@@ -53,7 +53,7 @@ export default {
           <strong>${money(r.final_amount)}</strong>
           ${waitCod
             ? html`<button class="btn sm primary" data-ropen="${r.order_code}">Đối soát &amp; xử lý</button>`
-            : html`<button class="btn sm primary" data-rapprove="${r.order_code}">${r.cod_status === 'NOT_COLLECTED' ? 'Hoàn tất trả hàng (không hoàn tiền)' : 'Duyệt — nhập kho &amp; tạo hoàn tiền'}</button>`}
+            : html`<button class="btn sm primary" data-rapprove="${r.order_code}">${r.cod_status === 'NOT_COLLECTED' ? 'Kiểm tra & hoàn tất (không hoàn tiền)' : 'Kiểm tra & hoàn tất'}</button>`}
           <button class="btn sm danger" data-rreject="${r.order_code}">Từ chối</button>
         </div>`;
         }) : html`<p class="muted">Chưa có yêu cầu hoàn hàng nào đang chờ.</p>`}
@@ -89,9 +89,9 @@ export default {
       if (ra) {
         if (ra.disabled) return;
         ra.disabled = true;
+        // Mở cùng ngăn chi tiết để luôn kiểm tra từng dòng trước khi nhập kho.
         try {
-          if (!await confirmBox({ title: 'Duyệt yêu cầu hoàn hàng #' + ra.dataset.rapprove + '?', message: 'Hệ thống sẽ cộng hàng vào kho và tạo yêu cầu hoàn tiền ở trạng thái chờ xác nhận (nếu đơn đã thu tiền). Đơn chuyển sang “Đã trả hàng”.', ok: 'Duyệt hoàn hàng' })) return;
-          await api.post('return_approve', { code: ra.dataset.rapprove }); toast('Đã hoàn tất trả hàng'); loadReturns(); load(); refreshBadges();
+          await openOrder(ra.dataset.rapprove, { onChange: () => { load(); loadReturns(); refreshBadges(); } });
         }
         catch (err) { toast(err.message, 'bad'); }
         finally { ra.disabled = false; }

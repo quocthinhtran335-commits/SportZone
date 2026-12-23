@@ -100,6 +100,36 @@ function backup_require_private_permissions(string $path): void {
     }
 }
 
+// The readable prefix is not sufficient to identify a database: sanitizing
+// names can map different databases to the same filename. Also keep servers
+// on different host/port pairs separate. `~` cannot occur in the old sanitized
+// format, so legacy files with an ambiguous identity are never auto-pruned.
+function backup_file_stem(string $host, string $port, string $name): string {
+    $readable = substr(preg_replace('/[^A-Za-z0-9_.-]/', '_', $name) ?: 'database', 0, 64);
+    return $readable . '~sz2_' . hash('sha256', $host . "\0" . $port . "\0" . $name);
+}
+
+function backup_prune(string $dir, string $stem, string $newName, int $keepDays): int {
+    if ($keepDays === 0) return 0;
+    $cutoff = time() - ($keepDays * 86400);
+    $pattern = '/\A' . preg_quote($stem, '/') . '_[0-9]{8}_[0-9]{6}_[a-f0-9]{24}\.sql(?:\.gz)?\z/';
+    $pruned = 0;
+    foreach (@scandir($dir) ?: [] as $name) {
+        if ($name === $newName || preg_match($pattern, $name) !== 1) continue;
+        $path = $dir . DIRECTORY_SEPARATOR . $name;
+        clearstatcache(true, $path);
+        // lstat checks the entry itself, not a symlink target. Only unlink an
+        // eligible regular file in this directory; do not resolve and unlink a
+        // target path. .part, legacy names and arbitrary SQL files never match.
+        $stat = @lstat($path);
+        if ($stat !== false && !is_link($path) && ($stat['mode'] & 0170000) === 0100000
+            && $stat['mtime'] < $cutoff && @unlink($path)) {
+            $pruned++;
+        }
+    }
+    return $pruned;
+}
+
 $keepDays = 14;
 foreach (array_slice($argv ?? [], 1) as $arg) {
     if (strpos($arg, '--keep-days=') === 0) {
@@ -111,6 +141,7 @@ foreach (array_slice($argv ?? [], 1) as $arg) {
         $keepDays = (int)$val;
     } elseif ($arg === '--help' || $arg === '-h') {
         echo "Usage: php tools/backup-db.php [--keep-days=14]\n";
+        echo "Use --keep-days=0 to disable pruning; only backups managed for the same database are pruned.\n";
         exit(0);
     } else {
         fwrite(STDERR, "Unknown option: $arg\n");
@@ -147,7 +178,7 @@ if ($realBackupDir === false) {
 }
 
 $useGzip = function_exists('deflate_init') && function_exists('inflate_init');
-$safeDbName = preg_replace('/[^A-Za-z0-9_.-]/', '_', $dbName) ?: 'database';
+$backupStem = backup_file_stem($dbHost, $dbPort, $dbName);
 $defaultsFile = tempnam(sys_get_temp_dir(), 'sz_mycnf_');
 if ($defaultsFile === false) {
     fwrite(STDERR, "Error: cannot create temporary defaults file.\n");
@@ -161,7 +192,7 @@ $partPath = null;
 
 try {
     backup_require_private_permissions($defaultsFile);
-    $filename = $safeDbName . '_' . gmdate('Ymd_His') . '_' . bin2hex(random_bytes(12))
+    $filename = $backupStem . '_' . gmdate('Ymd_His') . '_' . bin2hex(random_bytes(12))
         . ($useGzip ? '.sql.gz' : '.sql');
     $outPath = $realBackupDir . DIRECTORY_SEPARATOR . $filename;
     $cnf = "[client]\n"
@@ -254,24 +285,7 @@ try {
         throw new RuntimeException('Final backup verification failed.');
     }
 
-    $realOutPath = realpath($outPath);
-    $pruned = 0;
-    $cutoff = time() - ($keepDays * 86400);
-    $prefix = rtrim($realBackupDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
-
-    foreach (array_merge(glob($realBackupDir . DIRECTORY_SEPARATOR . '*.sql.gz') ?: [], glob($realBackupDir . DIRECTORY_SEPARATOR . '*.sql') ?: []) as $oldFile) {
-        $realOld = realpath($oldFile);
-        if (is_link($oldFile) || $realOld === false || !is_file($realOld) || strpos($realOld, $prefix) !== 0) {
-            continue;
-        }
-        if ($realOutPath !== false && $realOld === $realOutPath) {
-            continue;
-        }
-        $mtime = @filemtime($realOld);
-        if ($mtime !== false && $mtime < $cutoff && @unlink($realOld)) {
-            $pruned++;
-        }
-    }
+    $pruned = backup_prune($realBackupDir, $backupStem, $filename, $keepDays);
 
     $success = true;
     echo "Backup created: $outPath\n";

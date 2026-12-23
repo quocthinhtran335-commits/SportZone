@@ -39,23 +39,25 @@ try {
         (9915,9910,'PRICE-45','45',100000,200000,5,0)");
 
     $p = fixture_product();
-    check(price_pair($p) === [500000,600000], 'Lấy cả cặp từ size 42, không ghép 500.000 với 900.000 của size 41');
+    check(price_pair($p) === [500000,600000] && $p['offerVariantId'] === 9912, 'Lấy cả cặp từ size 42, không ghép 500.000 với 900.000 của size 41');
     check($p['sizes'] === ['41','42','43','44'] && $p['stock'] === 6, 'Giữ size đang mở bán kể cả hết hàng; không tính size ẩn');
     check(price_pair($p['variants'][0]) === [700000,900000] && price_pair($p['variants'][2]) === [500000,650000],
         'Không đổi giá hoặc thứ tự chọn size ở trang chi tiết');
 
     query('UPDATE Product_Variants SET stock_quantity=0 WHERE variant_id=9912');
-    check(price_pair(fixture_product()) === [500000,650000], 'Nếu size có ID nhỏ nhất hết hàng, chọn size đồng giá kế tiếp');
+    $p = fixture_product();
+    check(price_pair($p) === [500000,650000] && $p['offerVariantId'] === 9913, 'Nếu size có ID nhỏ nhất hết hàng, chọn size đồng giá kế tiếp');
 
     query('UPDATE Product_Variants SET stock_quantity=0 WHERE variant_id=9913');
-    check(price_pair(fixture_product()) === [700000,900000], 'Nếu mọi size giá 500.000 hết hàng, chọn size còn bán 700.000');
+    $p = fixture_product();
+    check(price_pair($p) === [700000,900000] && $p['offerVariantId'] === 9911, 'Nếu mọi size giá 500.000 hết hàng, chọn size còn bán 700.000');
 
     query('UPDATE Product_Variants SET compare_at_price=NULL WHERE variant_id=9911');
     check(price_pair(fixture_product()) === [700000,0], 'Không mượn giá cũ của size khác nếu size đang bán không giảm');
 
     query('UPDATE Product_Variants SET stock_quantity=0 WHERE variant_id=9911');
     $soldOut = fixture_product();
-    check($soldOut['stock'] === 0 && price_pair($soldOut) === [350000,400000],
+    check($soldOut['stock'] === 0 && price_pair($soldOut) === [350000,400000] && $soldOut['offerVariantId'] === 9914,
         'Hết tất cả size vẫn có giá tham khảo từ một size đang mở bán, không tính size ẩn');
 } finally {
     $server->exec("DROP DATABASE `$name`");

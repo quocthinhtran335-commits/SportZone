@@ -41,7 +41,7 @@ export default {
         { h: '', cls: 'num', cell: r => html`<button class="btn sm ghost" data-act="history" data-id="${r.variant_id}">Lịch sử</button>` },
       ], data.rows, { empty: 'Không có biến thể phù hợp.', emptyHint: html`<p>Thử đổi bộ lọc hoặc từ khóa.</p>` })}${pager(data)}`);
     }
-    const stockBadge = (r, low) => !r.is_active ? html` ${badge('', 'Ngừng bán')}` : r.stock_quantity === 0 ? html` ${badge('bad', 'Hết hàng')}` : r.stock_quantity <= low ? html` ${badge('warn', 'Sắp hết')}` : '';
+    const stockBadge = (r, low) => (!r.is_active || r.product_status === 'DISCONTINUED') ? html` ${badge('', 'Ngừng bán')}` : r.stock_quantity === 0 ? html` ${badge('bad', 'Hết hàng')}` : r.stock_quantity <= low ? html` ${badge('warn', 'Sắp hết')}` : '';
 
     const byId = id => data?.rows.find(r => r.variant_id === Number(id));
     function label(r) { return r.product_name + ' · ' + r.size + (r.color !== 'DEFAULT' ? ' / ' + r.color : ''); }

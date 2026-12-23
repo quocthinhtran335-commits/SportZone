@@ -44,7 +44,11 @@ function qr_payment(array $data, array $user, bool $prepare = false): array {
     $q = $p ? one('SELECT * FROM QR_Payments WHERE payment_id=?', [$p['payment_id']]) : null;
     if (!$q) fail('Đơn hàng không dùng thanh toán VietQR.', 409);
     $expired = $q['expires_at'] !== null && strtotime($q['expires_at'] . ' UTC') <= time();
-    $canPay = $p['payment_status'] === 'PENDING' && !in_array($o['order_status'], ['CANCELLED', 'RETURNED'], true) && !$expired;
+    // A verified transfer discrepancy is different from a failed link-creation
+    // lookup. Stop requesting further money, while keeping the order and its
+    // provider identity available for reconciliation and later status checks.
+    $reviewRequired = $q['provider'] === 'PAYOS' && payos_has_transfer_issue($p);
+    $canPay = $p['payment_status'] === 'PENDING' && !in_array($o['order_status'], ['CANCELLED', 'RETURNED'], true) && !$expired && !$reviewRequired;
 
     if ($prepare && $canPay && $q['provider'] === 'PAYOS' && !$q['payment_link_id']) {
         if (session_status() === PHP_SESSION_ACTIVE) {
@@ -81,12 +85,14 @@ function qr_payment(array $data, array $user, bool $prepare = false): array {
                     payos_apply_created_in_tx($p, $remote['data']);
                 } else {
                     $reconcileError = payos_apply_lookup_in_tx($o, $p, $q, $remote['fetched']);
-                    if ($reconcileError !== null) {
-                        return ['__reconcileError' => $reconcileError];
-                    }
                 }
                 $p = one('SELECT * FROM Payments WHERE payment_id=? FOR UPDATE', [$p['payment_id']]);
                 $q = one('SELECT * FROM QR_Payments WHERE payment_id=? FOR UPDATE', [$p['payment_id']]);
+                // Technical recovery failures still return 409. An authenticated
+                // receipt discrepancy instead returns a non-payable status.
+                if (isset($reconcileError) && !payos_has_transfer_issue($p)) {
+                    return ['__reconcileError' => $reconcileError];
+                }
             } elseif ($o['order_status'] === 'CANCELLED' && $p['payment_status'] === 'CANCELLED'
                 && $remote['outcome'] === 'created') {
                 // A signed create response arrived after local cancellation; the first cancel may have raced it.
@@ -108,14 +114,17 @@ function qr_payment(array $data, array $user, bool $prepare = false): array {
         $p = $result['p'];
         $q = $result['q'];
         $expired = $q['expires_at'] !== null && strtotime($q['expires_at'] . ' UTC') <= time();
-        $canPay = $p['payment_status'] === 'PENDING' && !in_array($o['order_status'], ['CANCELLED', 'RETURNED'], true) && !$expired;
+        $reviewRequired = $q['provider'] === 'PAYOS' && payos_has_transfer_issue($p);
+        $canPay = $p['payment_status'] === 'PENDING' && !in_array($o['order_status'], ['CANCELLED', 'RETURNED'], true) && !$expired && !$reviewRequired;
     }
 
     // VietQR/banks remove punctuation. Show exactly the same note as the QR.
     if ($q['provider'] === 'VIETQR') $q['description'] = preg_replace('/[^A-Za-z0-9]/', '', $q['description']);
     return ['id' => $code, 'amount' => (int)$p['amount'], 'status' => $p['payment_status'], 'orderStatus' => $o['order_status'],
         'transactionId' => $p['transaction_id'], 'provider' => $q['provider'], 'automatic' => $q['provider'] === 'PAYOS',
-        'bankName' => $q['bank_name'], 'accountNo' => $q['account_no'], 'accountName' => $q['account_name'], 'description' => $q['description'],
+        'reviewRequired' => $reviewRequired,
+        'bankName' => $reviewRequired ? null : $q['bank_name'], 'accountNo' => $reviewRequired ? null : $q['account_no'],
+        'accountName' => $reviewRequired ? null : $q['account_name'], 'description' => $reviewRequired ? null : $q['description'],
         'imageUrl' => $canPay && $q['provider'] === 'VIETQR' ? vietqr_image($q, (int)$p['amount']) : null,
         'qrPayload' => $canPay && $q['provider'] === 'PAYOS' ? $q['qr_payload'] : null,
         'checkoutUrl' => $canPay ? $q['checkout_url'] : null, 'expired' => $expired,

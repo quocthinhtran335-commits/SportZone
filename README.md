@@ -7,6 +7,7 @@ Tạo cơ sở dữ liệu: mở phpMyAdmin, import tệp database/01_install_ne
 Nếu nâng cấp từ database cũ: sao lưu trước, chạy database/02_upgrade_existing.sql, rồi chạy C:\xampp\php\php.exe tools/migrate.php để áp dụng các migration còn lại.
 Nếu đã nâng cấp đến 06: sao lưu rồi chạy C:\xampp\php\php.exe tools/migrate.php để tạo Inventory_Requests trước khi dùng API kho mới. Không dùng --baseline để bỏ qua migration 07.
 Nếu đã nâng cấp đến 07: sao lưu rồi chạy `php tools/migrate.php` để áp dụng 08 (cột đối chiếu lần gửi lại đơn và hai chỉ mục) trước khi triển khai mã mới. Không nhập lại 01_install_new.sql lên DB đang dùng. Tải lại panel khi cập nhật vì xuất CSV nay dùng POST, và khởi động lại dịch vụ WebSocket nếu đang sử dụng.
+Nếu đã nâng cấp đến 08: sao lưu rồi chạy `php tools/migrate.php` để áp dụng 09 (phiên bản kiểm kê); tải lại panel. Nếu tồn biến động sau lúc mở phiếu, hãy đóng phiếu, kiểm đếm lại và mở phiếu mới.
 Cấu hình: sao chép api/core/config.local.example.php thành api/core/config.local.php rồi điền thông tin kết nối database, email và thanh toán. Không commit cấu hình cục bộ hoặc chia sẻ giá trị bí mật. Nếu cấu hình từng bị phục vụ công khai, hãy thay token realtime ở cả PHP và relay.
 Nếu dùng reverse proxy, chỉ thêm các địa chỉ IPv4/IPv6 cụ thể của proxy tin cậy trong chuỗi chuyển tiếp vào `trusted_proxies` trong `api/core/config.local.php` (không dùng CIDR). Nếu `REMOTE_ADDR` không thuộc danh sách này, ứng dụng bỏ qua toàn bộ header chuyển tiếp; truy cập HTTPS trực tiếp không đổi. Proxy ngoài cùng phải thay `X-Forwarded-For` bằng địa chỉ nó thực sự nhận kết nối từ đó; proxy nội bộ nối địa chỉ hop trước nó. Ứng dụng bỏ qua các proxy tin cậy từ phải sang trái và lấy IP hợp lệ kế tiếp. Proxy kết nối trực tiếp phải ghi đè `X-Forwarded-Proto` bằng đúng một giá trị `https` hoặc `http`. Chỉ cho phép proxy đã cấu hình kết nối tới máy chủ ứng dụng nếu triển khai qua proxy.
 
@@ -23,7 +24,7 @@ Cấu trúc thư mục
 - assets/js/: JavaScript phía khách hàng. app.js khởi động trang, các chức năng nằm trong modules/ (forms.js gom các form đơn giản như liên hệ và đánh giá), pages/ và legacy/.
 - assets/panel/: tài nguyên trang quản trị và nhân viên — shared/ (core.js, usercard.js, load-region.js, charts.js, panel.css), admin/ (main.js, login, views/) và staff/ (main.js, views/).
 - api/: đầu mối xử lý phía máy chủ — index.php (cửa hàng), admin.php (quản trị), staff.php (nhân viên), chat.php (chatbot). Thư viện dùng chung nằm trong api/core/ (cấu hình, bootstrap, auth, mailer, realtime, panel-api.php), hàm cửa hàng trong api/shop/, hàm quản trị trong api/admin/ (thao tác đơn hàng tách gọn thành orders-actions.php, payments-actions.php, shipments-actions.php, returns-actions.php), cổng thanh toán trong api/payments/.
-- database/: script cài mới (01_install_new.sql), nâng cấp cũ (02_upgrade_existing.sql) và thư mục migrations/ chứa các migration 03..08 (tự động đọc bởi tools/migrate.php).
+- database/: script cài mới (01_install_new.sql), nâng cấp cũ (02_upgrade_existing.sql) và thư mục migrations/ chứa các migration 03..09 (tự động đọc bởi tools/migrate.php).
 - tools/: công cụ chạy bằng dòng lệnh như cấp quyền admin, sao lưu database, dọn dữ liệu cũ.
 - tests/: kiểm thử được chia thành php/ (API & DB), js/ (unit test Node.js) và ui/ (Playwright Python). Xem tests/README.md.
 - realtime/: dịch vụ Node.js WebSocket cập nhật ảnh sản phẩm theo thời gian thực.
@@ -95,6 +96,7 @@ Chạy toàn bộ unit test JS: node --test tests/js/*.test.mjs
 
 - php tools/cleanup.php --sessions xem trước các phiên đã hết hạn; chỉ thêm --apply để dọn thật.
 - php tools/qr-setup.php --migrate đăng ký và áp dụng migration QR 03 dưới cùng khóa với tools/migrate.php; chạy tools/migrate.php riêng cho toàn bộ schema.
+- `php tools/backup-db.php` tạo bản sao lưu trong `storage/backups` và chỉ sau khi xác minh bản mới thành công mới dọn bản do công cụ này tạo cho đúng máy chủ, cổng và tên database (mặc định quá 14 ngày, tính theo thời gian sửa tệp). `--keep-days=0` giữ tất cả bản sao lưu, không dọn tệp cũ. Tệp tên theo định dạng cũ, bản lưu thủ công, database khác, liên kết tượng trưng và `.part` không bị dọn tự động; chủ động rà soát và giữ bản cần thiết ở nơi lưu trữ riêng. Tên chứa dấu `~sz2_` là định dạng mới dành cho bản sao lưu do công cụ quản lý. Không cần migration database cho thay đổi này.
 - Trên Windows, giới hạn ACL thư mục tạm của tài khoản chạy sao lưu và storage/backups (PHP chmod không đặt quyền POSIX trên Windows).
 
 Realtime image updates

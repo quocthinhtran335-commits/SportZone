@@ -36,6 +36,7 @@ function catalog(): array {
             'brand' => $p['brand'] ?? 'SportZone', 'cat' => $p['cat'], 'catName' => $p['cat_name'],
             'description' => $p['description'] ?? '', 'image' => product_image_url_or_placeholder($p['image']),
             'price' => $offer['price'], 'originalPrice' => $offer['originalPrice'],
+            'offerVariantId' => $offer['variantId'],
             'sizes' => array_column($variants, 'size'), 'variants' => $variants, 'stock' => $stock,
         ];
     }

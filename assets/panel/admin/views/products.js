@@ -50,6 +50,15 @@ export default {
       let variants = d ? d.variants.map(v => ({ ...v })) : [newVariant()];
       let images = d ? d.images.map(i => ({ id: i.image_id, url: i.image_url, alt: i.alt_text ?? null, primary: i.is_primary })) : [];
       if (!m.categories.length) return toast('Hãy tạo danh mục trước khi thêm sản phẩm.', 'bad');
+      let uploading = false, saving = false;
+      const imageBusy = () => uploading || saving;
+      // Chỉ sửa modal này khi form vẫn còn mở và không bị thay bằng modal khác.
+      const ownsDialog = form => form.parentElement === $('#dlg') && $('#dlg').open && root.isConnected && !api.accessLost;
+      const syncImageControls = form => {
+        if (!ownsDialog(form)) return;
+        const busy = imageBusy();
+        $$('[data-submit], #iup, #ifile, #iurl, #iadd, #imgs input, #imgs button', form).forEach(el => { el.disabled = busy; });
+      };
 
       const varRow = v => {
         const ro = v.variant_id ? 'readonly title="Biến thể đã lưu: không đổi SKU, size, màu"' : '';
@@ -85,7 +94,9 @@ export default {
             <p class="muted small" style="margin-bottom:6px">JPG, PNG hoặc WebP, tối đa 5 MB mỗi ảnh. Ảnh tải lên được lưu trong thư mục images của website.</p>
             <div id="imgs"></div>
             <div class="filters mt-s" style="margin-bottom:0"><button type="button" class="btn sm" id="iup">Tải ảnh lên</button><input type="file" id="ifile" accept="image/jpeg,image/png,image/webp" multiple hidden>
-              <label class="field grow"><span class="muted small">Hoặc dùng đường dẫn có sẵn</span><input id="iurl" placeholder="images/ten-anh.jpg hoặc https://…" maxlength="1000"></label><button type="button" class="btn sm" id="iadd">Thêm</button></div></section></div>`,
+              <label class="field grow"><span class="muted small">Hoặc dùng đường dẫn có sẵn</span><input id="iurl" placeholder="images/ten-anh.jpg hoặc https://…" maxlength="1000"></label><button type="button" class="btn sm" id="iadd">Thêm</button></div>
+            <p id="image-upload-status" class="small muted mt-s" role="status" aria-live="polite" hidden></p></section></div>`,
+        canSubmit: () => !imageBusy(),
         onOpen(form) {
           const vbody = $('#vbody', form), imgs = $('#imgs', form);
           const readV = () => $$('tr', vbody).map((tr, i) => { const g = f => tr.querySelector(`[data-f="${f}"]`); return { ...variants[i], sku: g('sku').value.trim(), size: g('size').value.trim(), color: g('color').value.trim(), price: g('price').value, compare_at_price: g('compare').value, weight_grams: g('weight').value, is_active: g('active').checked, stock: g('stock')?.value ?? 0 }; });
@@ -96,16 +107,58 @@ export default {
           form._read = () => ({ variants: readV(), images: readI() });
           $('#vadd', form).addEventListener('click', () => { variants = readV(); variants.push(newVariant(variants.at(-1)?.price ?? '')); drawV(); vbody.lastElementChild.querySelector('input').focus(); });
           vbody.addEventListener('click', e => { const b = e.target.closest('[data-vdel]'); if (!b) return; variants = readV(); variants.splice([...vbody.children].indexOf(b.closest('tr')), 1); if (!variants.length) variants.push(newVariant()); drawV(); });
-          imgs.addEventListener('click', e => { const b = e.target.closest('[data-idel]'); if (!b) return; images = readI(); images.splice([...imgs.children].indexOf(b.closest('.img-row')), 1); drawI(); });
-          imgs.addEventListener('change', e => { if (e.target.dataset.f === 'url') { images = readI(); drawI(); } });
-          const addImg = url => { images = readI(); if (images.length >= 12) return toast('Tối đa 12 ảnh.', 'bad'); images.push({ id: null, url, alt: null, primary: !images.length }); drawI(); };
-          $('#iadd', form).addEventListener('click', () => { const i = $('#iurl', form); if (i.value.trim()) { addImg(i.value.trim()); i.value = ''; } });
+          imgs.addEventListener('click', e => { const b = e.target.closest('[data-idel]'); if (!b || imageBusy()) return; images = readI(); images.splice([...imgs.children].indexOf(b.closest('.img-row')), 1); drawI(); });
+          imgs.addEventListener('change', e => { if (!imageBusy() && e.target.dataset.f === 'url') { images = readI(); drawI(); } });
+          const addImg = url => {
+            images = readI();
+            if (images.length >= 12) { toast('Tối đa 12 ảnh.', 'bad'); return false; }
+            images.push({ id: null, url, alt: null, primary: !images.length }); drawI(); syncImageControls(form);
+            return true;
+          };
+          $('#iadd', form).addEventListener('click', () => { const i = $('#iurl', form); if (!imageBusy() && i.value.trim() && addImg(i.value.trim())) i.value = ''; });
           $('#iurl', form).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('#iadd', form).click(); } });
-          $('#iup', form).addEventListener('click', () => $('#ifile', form).click());
+          $('#iup', form).addEventListener('click', () => { if (!imageBusy()) $('#ifile', form).click(); });
+          const showUploadStatus = (text, warning = false) => {
+            if (!ownsDialog(form)) return;
+            const status = $('#image-upload-status', form);
+            status.className = warning ? 'notice warn small mt-s' : 'muted small mt-s';
+            status.textContent = text; status.hidden = !text;
+          };
           $('#ifile', form).addEventListener('change', async e => {
-            const btn = $('#iup', form); btn.disabled = true;
-            try { for (const f of e.target.files) addImg((await api.upload(f)).url); } catch (err) { toast(err.message, 'bad'); }
-            finally { btn.disabled = false; e.target.value = ''; }
+            const fileInput = e.target;
+            if (!ownsDialog(form) || imageBusy()) return;
+            const files = Array.from(fileInput.files || []);
+            if (!files.length) return;
+            // Không gửi upload vượt giới hạn ảnh vì những tệp dư sẽ không có dòng sản phẩm.
+            if (readI().length + files.length > 12) {
+              showUploadStatus('Tối đa 12 ảnh. Chọn ít ảnh hơn để tải lên.', true);
+              fileInput.value = '';
+              return;
+            }
+            uploading = true; syncImageControls(form);
+            let succeeded = 0;
+            const failed = [];
+            try {
+              for (let i = 0; i < files.length; i++) {
+                if (!ownsDialog(form)) return;
+                const f = files[i];
+                showUploadStatus(`Đang tải ảnh ${i + 1}/${files.length}. Chờ tải xong trước khi lưu.`);
+                try {
+                  const result = await api.upload(f);
+                  if (!ownsDialog(form)) return; // Modal đã đóng/đổi: không đưa ảnh vào sản phẩm khác.
+                  if (!result?.url || !addImg(result.url)) throw new Error('Không nhận được đường dẫn ảnh.');
+                  succeeded++;
+                } catch (err) {
+                  if (!ownsDialog(form)) return;
+                  failed.push(`${f.name}: ${err.message || 'Tải ảnh thất bại.'}`);
+                }
+              }
+              showUploadStatus(failed.length
+                ? `Đã tải ${succeeded}/${files.length} ảnh. Ảnh lỗi: ${failed.join('; ')} Chọn lại ảnh lỗi hoặc tiếp tục lưu các ảnh đã tải thành công.`
+                : `Đã tải ${succeeded}/${files.length} ảnh. Bây giờ có thể lưu sản phẩm.`, failed.length > 0);
+            } finally {
+              uploading = false; fileInput.value = ''; syncImageControls(form);
+            }
           });
           if (!id) { // tự tạo slug từ tên khi thêm mới nếu chưa gõ slug
             let touched = false; form.elements.slug.addEventListener('input', () => { touched = true; });
@@ -120,9 +173,15 @@ export default {
             variants: vs.map(x => ({ id: x.variant_id || undefined, sku: x.sku, size: x.size || null, color: x.color || null, price: x.price === '' ? null : Number(x.price), compareAtPrice: x.compare_at_price === '' || x.compare_at_price == null ? null : Number(x.compare_at_price), weightGrams: Number(x.weight_grams) || 0, isActive: x.is_active, stock: x.variant_id ? undefined : Number(x.stock) || 0 })),
             images: ims.filter(i => i.url).map(i => ({ id: i.id || undefined, url: i.url, alt: i.alt || null, primary: i.primary })),
           };
-          await api.post('product_save', payload);
-          toast(id ? 'Đã lưu sản phẩm' : 'Đã thêm sản phẩm');
-          await load(); refreshBadges();
+          // Không bắt đầu upload mới trong lúc payload đang được lưu.
+          saving = true; syncImageControls(form);
+          try {
+            await api.post('product_save', payload);
+            toast(id ? 'Đã lưu sản phẩm' : 'Đã thêm sản phẩm');
+            await load(); refreshBadges();
+          } finally {
+            saving = false; syncImageControls(form);
+          }
         },
       });
     }

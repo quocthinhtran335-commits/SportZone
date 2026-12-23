@@ -21,14 +21,14 @@ const available = {
   id: 'giay-gia', productId: 1, name: 'Giày thử giá', brand: 'Thương hiệu thử',
   cat: 'running-shoes', description: '', image: 'images/test.svg',
   sizes: variants.map(v => v.size), variants,
-  price: 500000, originalPrice: 600000, stock: 5,
+  price: 500000, originalPrice: 600000, stock: 5, offerVariantId: 2,
 };
 const soldOut = { ...available, id: 'giay-het', productId: 2, name: 'Giày hết hàng', price: 350000, originalPrice: 400000, stock: 0 };
 
 test('thẻ giá dùng giá cũ đúng size và không quảng cáo giảm giá khi hết hàng', () => {
   const html = card(available);
   assert.ok(html.includes('<span class="tag sale">−17%</span>'));
-  assert.ok(html.includes('<span class="price">' + money(500000) + '</span>'));
+  assert.ok(html.includes('<span class="price">Giá từ: ' + money(500000) + '</span>'));
   assert.ok(html.includes('<span class="old">' + money(600000) + '</span>'));
   assert.ok(!html.includes(money(900000)));
 
@@ -59,9 +59,15 @@ test('lọc giá và sắp xếp theo số trên thẻ, không loại mất sả
   assert.ok(html.indexOf('Giày thử giá') < html.indexOf('Giày hết hàng'));
 });
 
-test('trang chi tiết hiển thị cặp giá của size đang chọn, độc lập thẻ giá', () => {
+test('lần đầu hiển thị đúng size đại diện; chọn thủ công vẫn hiển thị giá riêng', () => {
+  state.products = [{...available, variants: [{...variants[0], stock: 0}, variants[1]]}];
+  assert.ok(detail().includes('id="variant-price">' + money(500000) + ' <span class="old">' + money(600000)));
+  assert.match(detail(), /data-variant-id="2" required checked/);
+  assert.doesNotMatch(detail(), /data-variant-id="1" required checked/);
   state.products = [available];
-  assert.ok(detail().includes('id="variant-price">' + money(700000) + ' <span class="old">' + money(900000)));
+  assert.match(detail({ product: available.id, variantId: '1', qty: 2 }), /data-variant-id="1" required checked/);
+  assert.ok(detail({ product: available.id, variantId: '1' }).includes('id="variant-price">' + money(700000)));
+  assert.doesNotMatch(detail({ product: available.id, variantId: '999', qty: 2 }), /required checked/);
   nodes.set('#add-form input[name="size"]:checked', { value: '42' });
   nodes.set('#variant-price', {});
   nodes.set('#variant-stock', {});

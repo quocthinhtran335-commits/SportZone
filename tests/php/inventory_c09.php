@@ -24,6 +24,11 @@ function inventory_state(int $id): array {
     return array_map('intval', array_values($row));
 }
 
+function stock_version(int $id): string {
+    $_GET = ['q' => (string)one('SELECT sku FROM Product_Variants WHERE variant_id=?', [$id])['sku']];
+    return a_inventory(['role' => 'ADMIN'])['rows'][0]['stock_version'];
+}
+
 $admin = ['user_id' => 9801, 'role' => 'ADMIN'];
 $other = ['user_id' => 9802, 'role' => 'ADMIN'];
 $race = ['variantId' => 9803, 'key' => 'c09-race-receipt-01', 'mode' => 'receipt', 'quantity' => 2];
@@ -56,7 +61,7 @@ try {
     query("INSERT INTO Inventory_Movements (variant_id,movement_type,quantity_change,event_key) VALUES
         (9801,'OPENING',10,'c09-a'),(9802,'OPENING',10,'c09-b'),(9803,'OPENING',10,'c09-c')");
 
-    $count = ['variantId' => 9801, 'mode' => 'count', 'key' => 'c09-stock-count-01', 'quantity' => 10, 'note' => '  Kiểm kê  '];
+    $count = ['variantId' => 9801, 'mode' => 'count', 'key' => 'c09-stock-count-01', 'quantity' => 10, 'note' => '  Kiểm kê  ', 'expectedStockVersion' => stock_version(9801)];
     $receipt = ['variantId' => 9801, 'mode' => 'receipt', 'key' => 'c09-stock-receipt-01', 'quantity' => 3];
     $first = a_stock_adjust($count, $admin);
     check($first['synced'] && !$first['duplicate'] && $first['delta'] === 0
@@ -75,7 +80,7 @@ try {
     conflict($count, $other, 'Đổi quản trị viên');
     check(inventory_state(9801) === [13,13,2,2,2] && inventory_state(9802) === [9,10,1,0,0], 'Xung đột không làm thay đổi kho');
 
-    $second = array_replace($count, ['variantId' => 9802, 'key' => 'c09-stock-count-02']);
+    $second = array_replace($count, ['variantId' => 9802, 'key' => 'c09-stock-count-02', 'expectedStockVersion' => stock_version(9802)]);
     a_stock_adjust($second, $admin);
     // Lập dữ liệu bán 1 đôi, gồm đơn và dòng hàng thật để giữ ràng buộc khóa ngoại.
     transaction(function () {
@@ -90,7 +95,7 @@ try {
     check($replay['duplicate'] && $replay['stock'] === 9 && inventory_state(9802) === [9,9,2,1,1],
         'Kiểm kê, bán 1, gửi lại kiểm kê: tồn và sổ vẫn là 9');
 
-    $retry = array_replace($count, ['key' => 'c09-rollback-count-01', 'quantity' => 8]);
+    $retry = array_replace($count, ['key' => 'c09-rollback-count-01', 'quantity' => 8, 'expectedStockVersion' => stock_version(9801)]);
     db()->beginTransaction();
     try { a_stock_adjust($retry, $admin); }
     finally { db()->rollBack(); }

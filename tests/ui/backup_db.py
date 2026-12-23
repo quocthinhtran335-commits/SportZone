@@ -6,6 +6,7 @@ backup directory or existing schema is used.
 import gzip
 import hashlib
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -90,7 +91,13 @@ class Backup(unittest.TestCase):
                         DB_USER='synthetic', DB_PASSWORD='test-secret-from-stderr',
                         PATH=str(self.path) + os.pathsep + os.environ['PATH'], HOME=tmp.name)
 
-    def run_dump(self, plain, fault='', label='', restore=False):
+    def managed_name(self, nonce, ext='.sql'):
+        db = self.env['DB_NAME']
+        prefix = re.sub(rb'[^A-Za-z0-9_.-]', b'_', db.encode()).decode()[:64] or 'database'
+        tag = hashlib.sha256('\0'.join(self.env[k] for k in ('DB_HOST', 'DB_PORT', 'DB_NAME')).encode()).hexdigest()
+        return f'{prefix}~sz2_{tag}_20261217_010203_{nonce}{ext}'
+
+    def run_dump(self, plain, fault='', label='', restore=False, keep_days=None, **overrides):
         cmd = ['php']
         disabled = ['gzopen', 'deflate_init'] if plain else []
         if not restore:
@@ -103,7 +110,9 @@ class Backup(unittest.TestCase):
                 disabled += ['random_bytes']
             cmd += ['-d', 'auto_prepend_file=faults.php']
         cmd += ['-d', 'disable_functions='+','.join(disabled), 'tools/backup-db.php']
-        p = sp.Popen(cmd, cwd=self.path, env=dict(self.env, LABEL=label, FAULT=fault),
+        if keep_days is not None:
+            cmd += [f'--keep-days={keep_days}']
+        p = sp.Popen(cmd, cwd=self.path, env=dict(self.env, LABEL=label, FAULT=fault, **overrides),
                      stdout=sp.PIPE, stderr=sp.PIPE, text=True)
         self.addCleanup(self.stop, p)
         return p
@@ -145,7 +154,7 @@ class Backup(unittest.TestCase):
         for filename, checksum in before.items():
             self.assertEqual(hashlib.sha256(filename.read_bytes()).digest(), checksum)
         files = list(self.out.iterdir())
-        self.assertTrue(all(f.name.startswith('fixture_20261217_010203_') and f.suffix == '.sql' for f in files))
+        self.assertTrue(all(re.fullmatch(self.managed_name('[a-f0-9]{24}').replace('.', r'\.'), f.name) for f in files))
         self.assertEqual(sorted(f.read_bytes() for f in files),
                          [b'A'*131073] + ([] if fail else [b'B'*131073]))
 
@@ -162,10 +171,10 @@ class Backup(unittest.TestCase):
         self.concurrent('B', True)
 
     def test_failure_keeps_expired_backups(self):
-        old = self.out / 'old.sql'
+        old = self.out / self.managed_name('42'*12)
         for plain in (True, False):
             ext = '.sql' if plain else '.sql.gz'
-            target = self.out / ('fixture_20261217_010203_'+'61'*12+ext)
+            target = self.out / self.managed_name('61'*12, ext)
             for fault, message in [('write', 'writ'), ('close', 'clos'), ('empty', 'empty'),
                                    ('dump', 'mysqldump'), ('truncate', 'verif'),
                                    ('publish', 'publish'), ('exclusive', 'creat')]:
@@ -184,14 +193,85 @@ class Backup(unittest.TestCase):
                     self.assertEqual(old.read_bytes(), b'previous')
 
     def test_prune_only_completed_files_after_success(self):
-        for name in ['old.sql', 'old.sql.gz', 'old.sql.gz.part']:
-            f = self.out / name
-            f.write_bytes(b'old')
-            os.utime(f, (1, 1))
-        self.finish(self.run_dump(False))
-        self.assertEqual((self.out / 'old.sql.gz.part').read_bytes(), b'old')
-        self.assertEqual(len(list(self.out.iterdir())), 2)
-        self.assertEqual(gzip.decompress(next(self.out.glob('fixture*.sql.gz')).read_bytes()), b'X'*131073)
+        old_plain = self.create_backup()
+        old_gzip = self.create_backup(False)
+        for old in (old_plain, old_gzip):
+            os.utime(old, (1, 1))
+        young = self.create_backup(keep_days=0)
+        preserved = [self.out / 'old.sql', self.out / 'old.sql.gz',
+                     self.out / 'fixture_20261217_010203_123456789012345678901234.sql',
+                     Path(str(old_gzip)+'.part'),
+                     self.out / self.managed_name('invalid'),
+                     self.out / self.managed_name('ab'*12, '.sql.extra')]
+        for path in preserved:
+            path.write_bytes(b'old')
+            os.utime(path, (1, 1))
+        target = self.path / 'outside.sql'
+        target.write_bytes(b'outside')
+        os.utime(target, (1, 1))
+        link = self.out / self.managed_name('bc'*12)
+        link.symlink_to(target)
+        os.utime(link, (1, 1), follow_symlinks=False)
+        directory = self.out / self.managed_name('cd'*12)
+        directory.mkdir()
+        os.utime(directory, (1, 1))
+        result = self.create_backup(False)
+        self.assertFalse(old_plain.exists())
+        self.assertFalse(old_gzip.exists())
+        for path in preserved:
+            self.assertEqual(path.read_bytes(), b'old')
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(target.read_bytes(), b'outside')
+        self.assertTrue(directory.is_dir())
+        self.assertEqual(young.read_bytes(), b'X'*131073)
+        self.assertEqual(gzip.decompress(result.read_bytes()), b'X'*131073)
+        self.assertEqual(set(self.out.iterdir()), set(preserved + [young, link, directory, result]))
+
+    def create_backup(self, plain=True, **kwargs):
+        before = set(self.out.iterdir())
+        self.finish(self.run_dump(plain, **kwargs))
+        new = set(self.out.iterdir()) - before
+        self.assertEqual(len(new), 1)
+        return new.pop()
+
+    def test_keep_days_zero_preserves_old_backups(self):
+        old = self.create_backup()
+        os.utime(old, (1, 1))
+        self.create_backup(keep_days=0)
+        self.assertEqual(old.read_bytes(), b'X'*131073)
+
+    def test_prune_never_targets_different_database(self):
+        # Old filenames collapsed these two database names into the same prefix.
+        other = self.create_backup(DB_NAME='fixture+alt')
+        os.utime(other, (1, 1))
+        self.create_backup(DB_NAME='fixture_alt')
+        self.assertEqual(other.read_bytes(), b'X'*131073)
+
+    def test_prune_never_targets_different_server(self):
+        other_host = self.create_backup(DB_HOST='127.0.0.2')
+        other_port = self.create_backup(DB_PORT='2')
+        for path in (other_host, other_port):
+            os.utime(path, (1, 1))
+        self.create_backup()
+        for path in (other_host, other_port):
+            self.assertEqual(path.read_bytes(), b'X'*131073)
+
+    def test_positive_keep_days_overrides_default(self):
+        expired = self.create_backup()
+        retained = self.create_backup()
+        now = time.time()
+        os.utime(expired, (now-3*86400, now-3*86400))
+        os.utime(retained, (now-86400, now-86400))
+        self.create_backup(keep_days=2)
+        self.assertFalse(expired.exists())
+        self.assertEqual(retained.read_bytes(), b'X'*131073)
+
+    def test_prune_does_not_delete_manual_sql(self):
+        manual = self.out / 'manual_backup.sql'
+        manual.write_bytes(b'manual')
+        os.utime(manual, (1, 1))
+        self.create_backup()
+        self.assertEqual(manual.read_bytes(), b'manual')
 
     @unittest.skipUnless(RESTORE, 'use --restore on an isolated test MariaDB')
     def test_restore(self):
