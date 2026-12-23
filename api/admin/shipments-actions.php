@@ -19,6 +19,10 @@ function a_ship_update(array $d, array $admin): array {
         $o = lock_order($code); $pays = lock_payments((int)$o['order_id']);
         $s = one('SELECT * FROM Shipments WHERE order_id=? FOR UPDATE', [$o['order_id']]);
         $cur = $s['shipping_status'] ?? null;
+        $effectivePayment = eff_pay($pays);
+        if ($target === 'PICKED_UP' && cod_payment_requires_reconciliation($o, $effectivePayment)) {
+            fail('Đơn COD đã được đánh dấu chưa thu trước khi giao xong. Cần đối soát trước khi bàn giao vận chuyển.', 409, 'COD_RECONCILIATION_REQUIRED');
+        }
         if (!in_array($target, ship_next($o['order_status'], $cur, ($admin['role'] ?? '') === 'ADMIN'), true))
             fail('Không thể chuyển vận chuyển sang "' . SHIP_LABEL[$target] . '" khi đơn đang "' . ORDER_LABEL[$o['order_status']] . '"' . ($cur ? ' và vận đơn "' . SHIP_LABEL[$cur] . '"' : '') . '.');
         $carrierFinal = $carrier ?? ($s['carrier_name'] ?? null);

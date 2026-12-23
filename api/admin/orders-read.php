@@ -24,6 +24,46 @@ function ship_next(string $orderStatus, ?string $shipStatus, bool $allowReturn =
 
 function order_is_active(string $status): bool { return !in_array($status, ['CANCELLED', 'RETURNED'], true); }
 
+// COD thất bại trước khi giao xong là dữ liệu cần đối soát. Không coi khoản này
+// như đã thu, nhưng cũng không được làm mất số tiền cần thu ở luồng giao hàng.
+function cod_payment_requires_reconciliation(array $order, ?array $payment): bool {
+    return $payment !== null
+        && ($payment['payment_method'] ?? '') === 'COD'
+        && ($payment['payment_status'] ?? '') === 'FAILED'
+        && order_is_active((string)($order['order_status'] ?? ''))
+        && ($order['order_status'] ?? '') !== 'DELIVERED';
+}
+
+// Điều kiện này được dùng đồng thời khi dựng cờ can_reject và khi API thực thi.
+function payment_rejection_allowed(array $order, array $payment, ?array $qr = null): bool {
+    if (($payment['payment_status'] ?? '') !== 'PENDING'
+        || !order_is_active((string)($order['order_status'] ?? ''))
+        || ($payment['payment_method'] ?? '') === 'VN_PAY') {
+        return false;
+    }
+    if (($payment['payment_method'] ?? '') === 'COD'
+        && ($order['order_status'] ?? '') !== 'DELIVERED') {
+        return false;
+    }
+    $isPayos = str_starts_with((string)($payment['request_key'] ?? ''), 'payos-')
+        || (($qr['provider'] ?? '') === 'PAYOS');
+    if (!$isPayos) return true;
+    return ($qr['provider'] ?? '') === 'PAYOS'
+        && empty($qr['payment_link_id'])
+        && str_starts_with((string)($payment['failure_reason'] ?? ''), 'PayOS cần đối soát:');
+}
+
+function shipment_next_for_order(array $order, ?array $payment, ?string $shipStatus, bool $allowReturn = true): array {
+    $next = ship_next((string)$order['order_status'], $shipStatus, $allowReturn);
+    // Các bản ghi COD FAILED cũ phải được đối soát trước khi bàn giao cho đơn
+    // vị vận chuyển. Luồng FAILED -> IN_TRANSIT -> RETURNED vẫn do vận chuyển
+    // xử lý nếu đơn đã từng được bàn giao.
+    if (cod_payment_requires_reconciliation($order, $payment) && $order['order_status'] === 'PROCESSING') {
+        $next = array_values(array_filter($next, static fn($status) => $status !== 'PICKED_UP'));
+    }
+    return $next;
+}
+
 function cod_collection_status(?array $payment): ?string {
     if (!$payment || ($payment['payment_method'] ?? '') !== 'COD') return null;
     $ps = $payment['payment_status'] ?? '';
@@ -35,7 +75,7 @@ function cod_collection_status(?array $payment): ?string {
 // ── Danh sách đơn ──────────────────────────────────────────────────────────
 // Chỉ chia sẻ thông tin người nhận trong lúc còn cần xử lý giao hàng.
 const STAFF_FULFILLMENT_SQL = "o.order_status IN ('PENDING','PROCESSING','SHIPPING')";
-const STAFF_COD_DUE_SQL = "CASE WHEN " . STAFF_FULFILLMENT_SQL . " AND p.payment_method='COD' AND p.payment_status='PENDING' THEN p.amount ELSE NULL END AS cod_due";
+const STAFF_COD_DUE_SQL = "CASE WHEN " . STAFF_FULFILLMENT_SQL . " AND p.payment_method='COD' AND p.payment_status IN ('PENDING','FAILED') THEN p.amount ELSE NULL END AS cod_due";
 
 function orders_filter(bool $isAdmin): array {
     $where = ['1=1']; $args = [];
@@ -105,7 +145,7 @@ function order_detail_staff(string $code): array {
     $ship = one('SELECT shipping_status,carrier_name,tracking_number,shipped_at,estimated_delivery_at,delivered_at FROM Shipments WHERE order_id=?', [$orderId]);
     $track = query('SELECT status_update,created_at FROM Order_Tracking WHERE order_id=? ORDER BY tracking_id DESC', [$orderId])->fetchAll();
     $pending = $o['order_status'] === 'PENDING';
-    $confirm = $pending && ($method === 'COD' || $status === 'SUCCESS');
+    $confirm = $pending && (($method === 'COD' && $status === 'PENDING') || $status === 'SUCCESS');
     return [
         'order' => cast($o, ['order_id'], [], ['created_at', 'delivered_at', 'cancelled_at']),
         'items' => array_map(fn($i) => cast($i, ['quantity']), $items),
@@ -114,9 +154,11 @@ function order_detail_staff(string $code): array {
         'tracking' => array_map(fn($t) => cast($t, [], [], ['created_at']), $track),
         'allowed' => [
             'confirm' => $confirm,
-            'confirm_blocked' => $pending && !$confirm ? ($method ? 'Đơn chuyển khoản: cần xác nhận đã nhận tiền trước khi xử lý.' : 'Đơn chưa có thông tin thanh toán.') : null,
+            'confirm_blocked' => $pending && !$confirm ? ($method === 'COD' && $status !== 'PENDING'
+                ? 'Đơn COD đã được đánh dấu chưa thu. Cần đối soát trước khi xử lý.'
+                : ($method ? 'Đơn chuyển khoản: cần xác nhận đã nhận tiền trước khi xử lý.' : 'Đơn chưa có thông tin thanh toán.')) : null,
             'cancel' => false,
-            'ship' => ship_next($o['order_status'], $ship['shipping_status'] ?? null, false),
+            'ship' => shipment_next_for_order($o, ['payment_method' => $method, 'payment_status' => $status], $ship['shipping_status'] ?? null, false),
         ],
     ];
 }
@@ -164,7 +206,7 @@ function order_detail(string $code, array $actor): array {
             'refunded' => $committed, 'refunded_done' => $done,
             'refundable' => $ps === 'SUCCESS' ? max(0, (int)$p['amount'] - $committed) : 0,
             'can_confirm' => $canConfirm,
-            'can_reject' => $isAdmin && $p['payment_method'] !== 'VN_PAY' && (!$isPayos || (($qr['provider'] ?? '') === 'PAYOS' && $isPayosUnlinked && $isPayosFlagged)) && $active && $ps === 'PENDING',
+            'can_reject' => $isAdmin && payment_rejection_allowed($o, $p, $qr),
             'can_payos_reconcile' => $isAdmin && ($qr['provider'] ?? '') === 'PAYOS' && ($isPayosUnlinked || $isPayosFlagged || $hasPayosTransferIssue) && $ps === 'PENDING' && $active,
             'confirm_hint' => $isCod ? 'COD: chỉ xác nhận sau khi đơn đã giao và đã thu tiền mặt.' : 'Chuyển khoản: nhập mã giao dịch ngân hàng và đúng số tiền cần thu.',
         ]);
@@ -194,7 +236,7 @@ function order_detail(string $code, array $actor): array {
         'confirm_blocked' => ($st === 'PENDING' && !$confirmOk) ? ($effPay ? 'Đơn chuyển khoản: cần xác nhận đã nhận tiền trước khi xử lý.' : 'Đơn chưa có thông tin thanh toán.') : null,
         'cancel' => $isAdmin && in_array($st, ['PENDING', 'PROCESSING'], true) && in_array($shipStatus, [null, 'PENDING', 'CANCELLED'], true),
         'cancel_needs_refund' => $hasSuccess,
-        'ship' => ship_next($st, $shipStatus, $isAdmin),
+        'ship' => shipment_next_for_order($o, $effPay, $shipStatus, $isAdmin),
     ];
     return [
         'order' => cast($o, ['order_id', 'user_id', 'coupon_id', 'total_amount', 'discount_amount', 'shipping_fee', 'final_amount'], [], ['payment_due_at', 'delivered_at', 'cancelled_at', 'created_at', 'updated_at']),
@@ -231,7 +273,9 @@ function a_shipments(array $actor): array {
         $from WHERE {$cond[$stage]} ORDER BY " . ($stage === 'done' || $stage === 'returned' ? 'o.order_id DESC LIMIT 60' : 'o.order_id ASC LIMIT 200'))->fetchAll();
     $rows = array_map(function ($r) use ($isAdmin) {
         $r = cast($r, ['order_id', 'final_amount', 'cod_due'], [], ['created_at', 'order_delivered_at', 'shipped_at', 'estimated_delivery_at', 'delivered_at']);
-        $r['next'] = ship_next($r['order_status'], $r['shipping_status'], $isAdmin);
+        $r['next'] = shipment_next_for_order($r, $r['payment_method'] === null ? null : [
+            'payment_method' => $r['payment_method'], 'payment_status' => $r['payment_status'],
+        ], $r['shipping_status'], $isAdmin);
         return $r;
     }, $rows);
     $counts = [];
@@ -254,6 +298,7 @@ function recon_conditions(): array {
             ((p.payment_status='PENDING' AND o.order_status NOT IN ('CANCELLED','RETURNED') AND p.failure_reason LIKE 'PayOS cần đối soát:%')
              OR p.failure_reason LIKE 'PayOS cần đối soát giao dịch:%')", 'o.created_at ASC,p.payment_id ASC'],
         'cod_uncollected' => ["o.order_status='DELIVERED' AND p.payment_method='COD' AND p.payment_status<>'SUCCESS'", 'o.delivered_at ASC'],
+        'cod_failed_active' => ["o.order_status IN ('PENDING','PROCESSING','SHIPPING') AND p.payment_method='COD' AND p.payment_status='FAILED'", 'o.created_at ASC'],
         'bank_waiting' => ["p.payment_method<>'COD' AND p.payment_status IN ('PENDING','FAILED') AND o.order_status NOT IN ('CANCELLED','RETURNED')", 'o.created_at ASC'],
         'amount_mismatch' => ["p.payment_status IN ('SUCCESS','PENDING') AND p.amount<>o.final_amount", 'o.order_id DESC'],
         'need_refund' => ["o.order_status IN ('CANCELLED','RETURNED') AND p.payment_status='SUCCESS' AND p.amount>$refundCommitted", 'o.order_id DESC'],

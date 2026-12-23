@@ -67,12 +67,16 @@ function a_pay_reject(array $d, array $admin): array {
         $p = null; foreach ($pays as $x) if ((int)$x['payment_id'] === $pid) $p = $x;
         if (!$p || $p['payment_status'] !== 'PENDING') fail('Chỉ từ chối được thanh toán đang chờ xác nhận.');
         $qr = one('SELECT provider,payment_link_id FROM QR_Payments WHERE payment_id=? FOR UPDATE', [$pid]);
-        if (strpos((string)$p['request_key'], 'payos-') === 0 || ($qr['provider'] ?? '') === 'PAYOS') {
-            $flagged = $qr && $qr['provider'] === 'PAYOS' && !$qr['payment_link_id']
-                && is_string($p['failure_reason'] ?? null) && strpos($p['failure_reason'], 'PayOS cần đối soát:') === 0;
-            if (!$flagged) fail('PayOS được xác nhận tự động qua webhook.', 409);
+        if (!payment_rejection_allowed($o, $p, $qr)) {
+            if ($p['payment_method'] === 'COD') {
+                fail('Chỉ xác nhận chưa thu COD sau khi đơn đã giao thành công.', 409, 'COD_REJECT_BEFORE_DELIVERY');
+            }
+            if ($p['payment_method'] === 'VN_PAY') fail('Giao dịch VNPAY được cập nhật tự động qua IPN.', 409);
+            if (strpos((string)$p['request_key'], 'payos-') === 0 || ($qr['provider'] ?? '') === 'PAYOS') {
+                fail('PayOS được xác nhận tự động qua webhook.', 409);
+            }
+            fail('Không thể từ chối khoản thanh toán này.', 409);
         }
-        if ($p['payment_method'] === 'VN_PAY') fail('Giao dịch VNPAY được cập nhật tự động qua IPN.', 409);
         query("UPDATE Payments SET payment_status='FAILED',failure_reason=? WHERE payment_id=?", [$reason, $pid]);
         track((int)$o['order_id'], $o['order_status'], 'Không xác nhận được thanh toán (' . (PAY_LABEL[$p['payment_method']] ?? $p['payment_method']) . '): ' . $reason, (int)$admin['user_id']);
         audit_log($admin, 'pay_reject', 'payment', (string)$pid, 'Từ chối thanh toán #' . $pid . ' đơn ' . $o['order_code'] . ': ' . $reason, [

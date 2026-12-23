@@ -112,7 +112,7 @@ function attention_counts(bool $includeAdmin = true): array {
     return $operational + [
         'newContacts' => (int)$adminCounts['new_contacts'], 'returnPending' => (int)$adminCounts['return_pending'],
         'codUncollected' => $rc['cod_uncollected'], 'bankWaiting' => $rc['bank_waiting'], 'refundPending' => (int)$refundAttention['n'],
-        'mismatch' => $rc['amount_mismatch'] + $rc['no_payment'] + $rc['cancelled_pending'] + $rc['payos_reconcile'],
+        'mismatch' => $rc['amount_mismatch'] + $rc['no_payment'] + $rc['cancelled_pending'] + $rc['payos_reconcile'] + $rc['cod_failed_active'],
     ];
 }
 function a_badges(array $actor): array {

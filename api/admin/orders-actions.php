@@ -57,6 +57,9 @@ function a_order_confirm(array $d, array $admin): array {
         if ($o['order_status'] !== 'PENDING') fail('Chỉ xác nhận được đơn đang ở trạng thái "Chờ xác nhận".');
         $p = eff_pay($pays);
         if (!$p) fail('Đơn chưa có thông tin thanh toán.');
+        if ($p['payment_method'] === 'COD' && $p['payment_status'] !== 'PENDING') {
+            fail('Đơn COD đã được đánh dấu chưa thu hoặc không còn ở trạng thái chờ xác nhận. Cần đối soát trước khi xử lý.', 409, 'COD_RECONCILIATION_REQUIRED');
+        }
         if ($p['payment_method'] !== 'COD' && $p['payment_status'] !== 'SUCCESS') fail('Đơn chuyển khoản: cần xác nhận đã nhận tiền (xác thực thanh toán) trước khi xử lý.');
         query("UPDATE Orders SET order_status='PROCESSING' WHERE order_id=?", [$o['order_id']]);
         query("UPDATE Coupon_Usage SET status='USED' WHERE order_id=? AND status='RESERVED'", [$o['order_id']]);
