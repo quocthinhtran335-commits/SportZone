@@ -9,13 +9,14 @@ const RETURN_TEXT = { REQUESTED: 'Chờ duyệt', APPROVED: 'Đã duyệt — ch
 
 function codBadge(codStatus) {
   if (codStatus === 'COLLECTED') return badge('ok', 'COD: Đã thu');
+  if (codStatus === 'NOT_REQUIRED') return badge('ok', 'COD: Không cần thu tiền');
   if (codStatus === 'NOT_COLLECTED') return badge('', 'COD: Đã xác nhận chưa thu');
   if (codStatus === 'PENDING_RECONCILIATION') return badge('warn', 'COD: Chờ đối soát');
   return '';
 }
 
 // ── Hộp thoại cập nhật vận chuyển (dùng cả ở trang Vận chuyển) ─────────────
-export function shipDialog({ code, next, shipment, paid, onDone }) {
+export function shipDialog({ code, next, shipment, paid, codStatus, onDone }) {
   const s = shipment || {};
   const fresh = s.shipping_status === 'CANCELLED';
   openDialog({
@@ -35,7 +36,7 @@ export function shipDialog({ code, next, shipment, paid, onDone }) {
         <div class="notice warn">Đơn sẽ chuyển sang <strong>Đã hủy</strong>, số lượng hàng được cộng lại vào kho đúng một lần và lượt dùng mã giảm giá được trả lại.${paid ? ' Đơn đã thu tiền nên hệ thống tạo yêu cầu hoàn tiền chờ xử lý.' : ''}</div>
         ${paid ? select('Hình thức hoàn tiền', 'refundMethod', Object.entries(REFUND_METHOD), 'BANK_TRANSFER') : ''}
       </div>
-      <div data-only="DELIVERED" hidden class="notice">Đơn chuyển sang <strong>Đã giao hàng</strong>. Với đơn COD, hãy vào mục thanh toán để xác nhận đã thu tiền.</div>
+      <div data-only="DELIVERED" hidden class="notice">Đơn chuyển sang <strong>Đã giao hàng</strong>. ${codStatus === 'NOT_REQUIRED' ? 'Đơn 0đ không cần xác nhận thu tiền.' : 'Với đơn COD, hãy vào mục thanh toán để xác nhận đã thu tiền.'}</div>
     </div>`,
     onOpen(form) {
       const sync = () => { const v = form.elements.status.value; form.querySelectorAll('[data-only]').forEach(n => { n.hidden = n.dataset.only !== v; }); };
@@ -60,6 +61,7 @@ function view(d) {
     <div class="od-head"><h2 class="mono">#${o.order_code}</h2>${orderBadge(o.order_status)}<span class="muted small">Đặt lúc ${dt(o.created_at)}</span></div>
     ${unrefunded ? html`<div class="notice bad" role="alert" style="margin-bottom:14px"><strong>Đơn đã hủy nhưng khoản đã thu chưa được hoàn đủ.</strong> Tạo hoặc xử lý yêu cầu hoàn tiền ở mục Thanh toán bên dưới.</div>` : ''}
     ${a.confirm_blocked ? html`<div class="notice warn" style="margin-bottom:14px">${a.confirm_blocked}</div>` : ''}
+    ${a.ship_blocked ? html`<div class="notice warn" role="alert" style="margin-bottom:14px">${a.ship_blocked}</div>` : ''}
     <div class="od-actions">
       ${a.confirm ? html`<button class="btn primary" data-act="confirm">Xác nhận đơn</button>` : ''}
       ${a.ship.length ? html`<button class="btn ${a.confirm ? '' : 'primary'}" data-act="ship">Cập nhật vận chuyển</button>` : ''}
@@ -95,20 +97,20 @@ function view(d) {
 
     <section class="panel"><div class="panel-head"><h2>Hoàn hàng</h2></div>
       ${d.returns && d.returns.length ? d.returns.map(r => html`<div class="paybox">
-        <div class="top"><strong>Yêu cầu #${r.return_id}</strong><span>${r.status === 'COMPLETED' && r.refund_pending > 0 && !r.refund ? 'Đã nhận lại hàng – đang chờ hoàn tiền' : (RETURN_TEXT[r.status] || r.status)}</span>${codBadge(r.cod_status)}<span class="muted small right">${dt(r.created_at)}</span></div>
+        <div class="top"><strong>Yêu cầu #${r.return_id}</strong><span>${r.status === 'COMPLETED' && r.refund_pending > 0 && !r.refund ? 'Đã nhận lại hàng – đang chờ hoàn tiền' : (r.status === 'RECEIVED' && r.cod_status === 'NOT_REQUIRED' ? 'Đã nhận lại hàng' : (RETURN_TEXT[r.status] || r.status))}</span>${codBadge(r.cod_status)}<span class="muted small right">${dt(r.created_at)}</span></div>
         <p class="small" style="margin-top:6px">Lý do khách chọn: ${r.reason}</p>
         ${r.admin_note ? html`<p class="small muted" style="margin-top:4px">Ghi chú của cửa hàng: ${r.admin_note}</p>` : ''}
         ${r.status === 'COMPLETED' && r.items?.length ? html`<p class="small">Đã nhập lại kho bán được ${num(r.items.reduce((n, i) => n + i.restock_quantity, 0))}/${num(r.items.reduce((n, i) => n + i.quantity, 0))} sản phẩm trả.</p>` : ''}
         ${r.status === 'COMPLETED' && r.refund ? html`<p class="small" style="margin-top:4px">Đã hoàn <strong>${money(r.refund)}</strong> cho khách — doanh thu đã trừ khoản này.</p>` : ''}
         ${r.status === 'COMPLETED' && r.refund_pending ? html`<p class="small" style="margin-top:4px">Đã nhận lại hàng – đang chờ hoàn <strong>${money(r.refund_pending)}</strong> (xác nhận đã chuyển ở mục Thanh toán bên trên).</p>` : ''}
-        ${r.status === 'COMPLETED' && !r.refund && !r.refund_pending && r.cod_status === 'NOT_COLLECTED' ? html`<p class="small muted" style="margin-top:4px">Đơn COD đã xác nhận chưa thu tiền nên không tạo khoản hoàn.</p>` : ''}
+        ${r.status === 'COMPLETED' && !r.refund && !r.refund_pending && ['NOT_COLLECTED', 'NOT_REQUIRED'].includes(r.cod_status) ? html`<p class="small muted" style="margin-top:4px">${r.cod_status === 'NOT_REQUIRED' ? 'Đơn 0đ không cần thu tiền, không tạo khoản hoàn.' : 'Đơn COD đã xác nhận chưa thu tiền nên không tạo khoản hoàn.'}</p>` : ''}
         ${r.cod_status === 'PENDING_RECONCILIATION' && ['REQUESTED', 'RECEIVED'].includes(r.status) ? html`<div class="notice warn" style="margin-top:10px">Đơn COD đang <strong>chờ đối soát thu tiền</strong>. Chỉ hoàn tất trả hàng sau khi xác nhận <em>Đã nhận tiền</em> hoặc <em>Xác nhận chưa thu COD</em> ở mục Thanh toán bên trên.</div>` : ''}
         ${r.can_receive_cod_wait || r.can_complete || r.can_reject ? html`<div class="od-actions" style="margin:10px 0 0">
           ${r.can_receive_cod_wait ? html`<button class="btn sm" data-act="return-receive">Đã nhận hàng — chờ đối soát COD</button>` : ''}
-          ${r.can_complete ? html`<button class="btn sm primary" data-act="return-approve" data-id="${r.return_id}">${r.cod_status === 'NOT_COLLECTED' ? 'Hoàn tất trả hàng (không hoàn tiền)' : 'Hoàn tất trả hàng & hoàn tiền'}</button>` : ''}
+          ${r.can_complete ? html`<button class="btn sm primary" data-act="return-approve" data-id="${r.return_id}">${['NOT_COLLECTED', 'NOT_REQUIRED'].includes(r.cod_status) ? 'Hoàn tất trả hàng (không hoàn tiền)' : 'Hoàn tất trả hàng & hoàn tiền'}</button>` : ''}
           ${r.can_reject ? html`<button class="btn sm danger" data-act="return-reject">Từ chối</button>` : ''}
         </div>` : ''}
-        ${r.can_complete ? html`<p class="muted small mt-s">${r.cod_status === 'NOT_COLLECTED' ? 'Đơn COD đã xác nhận chưa thu tiền: chỉ nhập lại phần hàng còn bán được, không tạo khoản hoàn.' : 'Duyệt nghĩa là cửa hàng đã nhận lại hàng: xác nhận số lượng còn bán được để nhập kho, khoản hoàn tiền được xử lý riêng.'}</p>` : ''}
+        ${r.can_complete ? html`<p class="muted small mt-s">${r.cod_status === 'NOT_REQUIRED' ? 'Đơn 0đ không có khoản hoàn tiền: chỉ nhập lại phần hàng còn bán được.' : r.cod_status === 'NOT_COLLECTED' ? 'Đơn COD đã xác nhận chưa thu tiền: chỉ nhập lại phần hàng còn bán được, không tạo khoản hoàn.' : 'Duyệt nghĩa là cửa hàng đã nhận lại hàng: xác nhận số lượng còn bán được để nhập kho, khoản hoàn tiền được xử lý riêng.'}</p>` : ''}
       </div>`) : html`<p class="muted">Đơn này chưa có yêu cầu hoàn hàng nào.</p>`}</section>
 
     <section class="panel"><div class="panel-head"><h2>Vận chuyển</h2>${a.ship.length ? html`<button class="btn sm right" data-act="ship">Cập nhật</button>` : ''}</div>
@@ -123,7 +125,7 @@ function view(d) {
 function payBox(p, d) {
   const refunds = d.refunds.filter(r => r.payment_id === p.payment_id);
   return html`<div class="paybox">
-    <div class="top"><strong>Thanh toán #${p.payment_id}</strong><span>${METHOD_LABEL[p.payment_method] || p.payment_method}</span>${payBadge(p.payment_status)}<strong class="right">${money(p.amount)}</strong></div>
+    <div class="top"><strong>Thanh toán #${p.payment_id}</strong><span>${METHOD_LABEL[p.payment_method] || p.payment_method}</span>${payBadge(p.payment_status, p.cod_status)}<strong class="right">${money(p.amount)}</strong></div>
     <dl class="kv" style="margin-top:8px">
       ${p.transaction_id ? html`<dt>Mã giao dịch</dt><dd class="mono">${p.transaction_id}</dd>` : ''}
       ${p.paid_at ? html`<dt>Đã thu lúc</dt><dd>${dt(p.paid_at)}</dd>` : ''}
@@ -134,12 +136,14 @@ function payBox(p, d) {
       ${p.can_payos_reconcile ? html`<button class="btn sm primary" data-act="payos-reconcile" data-id="${p.payment_id}">Đối soát lại PayOS</button>` : ''}
       ${p.can_confirm ? html`<button class="btn sm primary" data-act="pay-confirm" data-id="${p.payment_id}">Xác nhận đã nhận tiền</button>` : ''}
       ${p.can_reject ? html`<button class="btn sm danger" data-act="pay-reject" data-id="${p.payment_id}">${p.payment_method === 'COD' ? 'Xác nhận chưa thu COD' : 'Không nhận được tiền'}</button>` : ''}
-      ${p.payment_status === 'SUCCESS' && p.refundable > 0 ? html`<button class="btn sm" data-act="refund-new" data-id="${p.payment_id}">Tạo yêu cầu hoàn tiền</button>` : ''}
+      ${p.payment_status === 'SUCCESS' && p.refundable > 0 ? html`<button class="btn sm" data-act="refund-new" data-id="${p.payment_id}">Tạo khoản hoàn riêng của đơn</button>` : ''}
     </div>` : ''}
     ${p.can_confirm ? html`<p class="muted small mt-s">${p.confirm_hint}</p>` : ''}
     ${refunds.length ? html`<div class="mt-s">${refunds.map(r => html`<div class="paybox" style="background:#fff">
       <div class="top">${refundBadge(r.status)}<span>Hoàn ${money(r.amount)} · ${REFUND_METHOD[r.refund_method]}</span><span class="muted small right">${dt(r.refunded_at || r.created_at)}</span></div>
+      <p class="small muted" style="margin-top:4px">${r.return_id != null ? 'Hồ sơ trả hàng #' + r.return_id : 'Hoàn tiền riêng của đơn'}${r.retry_of_refund_id != null ? ' · Thử lại khoản #' + r.retry_of_refund_id : ''}</p>
       <p class="small muted" style="margin-top:4px">${r.reason}${r.provider_refund_id ? html` · mã <span class="mono">${r.provider_refund_id}</span>` : ''}</p>
+      ${r.retryable > 0 ? html`<div class="od-actions" style="margin:8px 0 0"><button class="btn sm" data-act="refund-retry" data-id="${r.refund_id}">Thử lại khoản hoàn</button><span class="small muted">Còn có thể thử lại ${money(r.retryable)}</span></div>` : ''}
       ${r.status === 'PENDING' ? html`<div class="od-actions" style="margin:8px 0 0"><button class="btn sm primary" data-act="refund-done" data-id="${r.refund_id}">Đã hoàn xong</button><button class="btn sm" data-act="refund-fail" data-id="${r.refund_id}">Hoàn thất bại</button><button class="btn sm ghost" data-act="refund-cancel" data-id="${r.refund_id}">Hủy yêu cầu</button></div>` : ''}</div>`)}</div>` : ''}
   </div>`;
 }
@@ -164,7 +168,7 @@ export async function openOrder(code, { onChange } = {}) {
       if (!await confirmBox({ title: 'Xác nhận đơn hàng?', message: 'Đơn chuyển sang “Đang chuẩn bị”. Lượt dùng mã giảm giá (nếu có) được ghi nhận là đã dùng.', ok: 'Xác nhận đơn' })) return;
       return update(await api.post('order_confirm', { code: o().order_code }), 'Đã xác nhận đơn hàng');
     }
-    if (a === 'ship') return shipDialog({ code: o().order_code, next: d.allowed.ship, shipment: d.shipment, paid: d.allowed.cancel_needs_refund, onDone: r => update(r) });
+    if (a === 'ship') return shipDialog({ code: o().order_code, next: d.allowed.ship, shipment: d.shipment, paid: d.allowed.cancel_needs_refund, codStatus: d.cod_status, onDone: r => update(r) });
     if (a === 'cancel') {
       const paid = d.allowed.cancel_needs_refund;
       return openDialog({
@@ -201,15 +205,22 @@ export async function openOrder(code, { onChange } = {}) {
         onSubmit: async (f, v) => update(await api.post('pay_reject', { paymentId: id, reason: v.reason }), 'Đã ghi nhận'),
       });
     }
-    if (a === 'refund-new' && pay) {
+    if (a === 'refund-new' || a === 'refund-retry') {
+      const retry = a === 'refund-retry' ? d.refunds.find(r => r.refund_id === id) : null;
+      const refundPay = retry ? d.payments.find(p => p.payment_id === retry.payment_id) : pay;
+      const max = retry ? retry.retryable : refundPay?.refundable;
+      if (!refundPay || !max || (a === 'refund-retry' && !retry)) return toast('Khoản hoàn không còn khả dụng. Hãy tải lại đơn.', 'bad');
       const key = uid();
       return openDialog({
-        title: 'Tạo yêu cầu hoàn tiền', submit: 'Tạo yêu cầu', size: 'sm',
-        body: html`<div class="stack"><div class="notice">Còn có thể hoàn: <strong>${money(pay.refundable)}</strong>. Yêu cầu ở trạng thái chờ cho đến khi bạn xác nhận đã hoàn tiền thật.</div>
-          ${field('Số tiền hoàn (VND)', 'amount', { type: 'number', value: pay.refundable, required: true, attrs: `min="1" max="${pay.refundable}" step="1"` })}
-          ${select('Hình thức hoàn', 'method', Object.entries(REFUND_METHOD), pay.payment_method === 'COD' ? 'CASH' : 'BANK_TRANSFER')}
+        title: retry ? 'Thử lại khoản hoàn #' + retry.refund_id : 'Tạo khoản hoàn riêng của đơn', submit: 'Tạo yêu cầu', size: 'sm',
+        body: html`<div class="stack"><div class="notice">${retry ? (retry.return_id != null ? 'Khoản hoàn thay thế thuộc hồ sơ trả hàng #' + retry.return_id + '. ' : 'Thử lại khoản hoàn riêng của đơn. ') : 'Nếu thay thế khoản hoàn đã thất bại của hồ sơ trả hàng, hãy dùng nút Thử lại ở khoản đó. '}Còn có thể hoàn: <strong>${money(max)}</strong>. Yêu cầu ở trạng thái chờ cho đến khi bạn xác nhận đã hoàn tiền thật.</div>
+          ${field('Số tiền hoàn (VND)', 'amount', { type: 'number', value: max, required: true, attrs: `min="1" max="${max}" step="1"` })}
+          ${select('Hình thức hoàn', 'method', Object.entries(REFUND_METHOD), retry?.refund_method || (refundPay.payment_method === 'COD' ? 'CASH' : 'BANK_TRANSFER'))}
           ${textarea('Lý do', 'reason', { required: true, attrs: 'maxlength="400" rows="2"' })}</div>`,
-        onSubmit: async (f, v) => update(await api.post('refund_create', { paymentId: id, amount: Number(v.amount), method: v.method, reason: v.reason, key }), 'Đã tạo yêu cầu hoàn tiền'),
+        onSubmit: async (f, v) => update(await api.post('refund_create', {
+          paymentId: refundPay.payment_id, amount: Number(v.amount), method: v.method, reason: v.reason, key,
+          ...(retry ? { retryRefundId: retry.refund_id } : {}),
+        }), 'Đã tạo yêu cầu hoàn tiền'),
       });
     }
     if (a === 'return-receive') {
@@ -223,11 +234,12 @@ export async function openOrder(code, { onChange } = {}) {
       const ret = d.returns.find(r => r.return_id === id && r.can_complete);
       if (!ret || !ret.items?.length) return toast('Thiếu thông tin hàng trả. Hãy tải lại chi tiết đơn.', 'bad');
       const codNotCollected = ret.cod_status === 'NOT_COLLECTED';
+      const noCollection = ret.cod_status === 'NOT_REQUIRED';
       const code = o().order_code;
       return openDialog({
         title: 'Hoàn tất yêu cầu hoàn hàng #' + code, submit: 'Hoàn tất trả hàng',
         body: html`<div class="stack">
-          <div class="notice warn">Chỉ nhập kho số lượng đã kiểm tra, còn đủ điều kiện bán. Hàng hỏng hoặc không bán được phải để số nhập kho là 0. ${codNotCollected ? 'Đơn COD đã xác nhận chưa thu, không tạo khoản hoàn.' : 'Số lượng nhập kho không làm thay đổi số tiền phải hoàn cho khách.'}</div>
+          <div class="notice warn">Chỉ nhập kho số lượng đã kiểm tra, còn đủ điều kiện bán. Hàng hỏng hoặc không bán được phải để số nhập kho là 0. ${noCollection ? 'Đơn 0đ không có khoản hoàn tiền.' : codNotCollected ? 'Đơn COD đã xác nhận chưa thu, không tạo khoản hoàn.' : 'Số lượng nhập kho không làm thay đổi số tiền phải hoàn cho khách.'}</div>
           ${ret.items.map(i => html`<div class="paybox"><strong>${i.product_name_snapshot}</strong><p class="small muted">SKU ${i.sku_snapshot} · ${i.size_snapshot}${i.color_snapshot !== 'DEFAULT' ? ' / ' + i.color_snapshot : ''} · SL trả: ${num(i.quantity)}</p>
             ${field('Số lượng còn bán được', 'restock-' + i.return_item_id, { type: 'number', value: i.default_restock_quantity, required: true, attrs: `min="0" max="${i.quantity}" step="1"` })}</div>`)}
           <label class="check"><input type="checkbox" name="inspected" value="1" required> Tôi đã nhận và kiểm tra hàng trả, xác nhận số lượng trên thực sự đủ điều kiện bán.</label>
@@ -260,7 +272,7 @@ export async function openOrder(code, { onChange } = {}) {
     }
     if (a === 'refund-fail' || a === 'refund-cancel') {
       const fail = a === 'refund-fail';
-      if (!await confirmBox({ title: fail ? 'Đánh dấu hoàn tiền thất bại?' : 'Hủy yêu cầu hoàn tiền?', message: fail ? 'Dùng khi ngân hàng/kênh thanh toán từ chối. Bạn có thể tạo yêu cầu mới sau đó.' : 'Yêu cầu sẽ đóng lại, không hoàn tiền.', ok: fail ? 'Đánh dấu thất bại' : 'Hủy yêu cầu', danger: true })) return;
+      if (!await confirmBox({ title: fail ? 'Đánh dấu hoàn tiền thất bại?' : 'Hủy yêu cầu hoàn tiền?', message: fail ? 'Dùng khi ngân hàng/kênh thanh toán từ chối. Bạn có thể dùng Thử lại khoản hoàn để giữ liên kết với hồ sơ trả hàng (nếu có).' : 'Yêu cầu sẽ đóng lại, không hoàn tiền.', ok: fail ? 'Đánh dấu thất bại' : 'Hủy yêu cầu', danger: true })) return;
       return update(await api.post('refund_update', { refundId: id, status: fail ? 'FAILED' : 'CANCELLED' }), 'Đã cập nhật yêu cầu hoàn tiền');
     }
   }

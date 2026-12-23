@@ -8,6 +8,7 @@ const RETURN_STATUS_TEXT = { REQUESTED: 'Chờ duyệt', RECEIVED: 'Chờ đối
 const COD_STATUS_BADGE = {
   COLLECTED: () => badge('ok', 'COD: Đã thu'),
   NOT_COLLECTED: () => badge('', 'COD: Chưa thu'),
+  NOT_REQUIRED: () => badge('ok', 'COD: Không cần thu tiền'),
   PENDING_RECONCILIATION: () => badge('warn', 'COD: Chờ đối soát'),
 };
 const pick = (v, allowed) => allowed.includes(v) ? v : '';
@@ -15,7 +16,7 @@ const pick = (v, allowed) => allowed.includes(v) ? v : '';
 export default {
   async render({ root, params, refreshBadges }) {
     const st = {
-      page: 1, q: params.get('q') || '', status: pick(params.get('status') || '', STATUS_TABS), pay: pick(params.get('pay') || '', ['PENDING', 'SUCCESS', 'FAILED', 'CANCELLED']),
+      page: 1, q: params.get('q') || '', status: pick(params.get('status') || '', STATUS_TABS), pay: pick(params.get('pay') || '', ['PENDING', 'SUCCESS', 'FAILED', 'CANCELLED', 'NOT_REQUIRED']),
       method: pick(params.get('method') || '', Object.keys(METHOD_LABEL)), ship: pick(params.get('ship') || '', Object.keys(SHIP_LABEL)), from: '', to: '',
     };
     mount(root, html`<div id="od-returns"></div><div class="panel"><div id="od-filters"></div><div id="od-tabs"></div><div id="od-list"></div></div>`);
@@ -24,7 +25,7 @@ export default {
     function filters() {
       mount($('#od-filters', root), html`<div class="filters">
         ${field('Tìm đơn hàng', 'q', { cls: 'grow', value: st.q, attrs: 'type="search" placeholder="Mã đơn, tên, SĐT hoặc email…" autocomplete="off"' })}
-        ${select('Thanh toán', 'pay', [['', 'Mọi trạng thái'], ...Object.entries(PAY_LABEL)], st.pay)}
+        ${select('Thanh toán', 'pay', [['', 'Mọi trạng thái'], ...Object.entries(PAY_LABEL), ['NOT_REQUIRED', 'Không cần thu tiền']], st.pay)}
         ${select('Phương thức', 'method', [['', 'Mọi phương thức'], ...Object.entries(METHOD_LABEL)], st.method)}
         ${select('Vận chuyển', 'ship', [['', 'Mọi trạng thái'], ...Object.entries(SHIP_LABEL)], st.ship)}
         ${field('Từ ngày', 'from', { type: 'date', value: st.from, attrs: `max="${vnToday()}"` })}
@@ -47,13 +48,13 @@ export default {
           <button class="btn sm ghost mono" data-ropen="${r.order_code}"><strong>#${r.order_code}</strong></button>
           <span>${r.recipient_name} · ${r.recipient_phone}</span>
           ${codBadgeEl}
-          ${r.status === 'RECEIVED' ? badge('info', RETURN_STATUS_TEXT.RECEIVED) : ''}
+          ${r.status === 'RECEIVED' ? badge('info', r.cod_status === 'NOT_REQUIRED' ? 'Đã nhận hàng trả' : RETURN_STATUS_TEXT.RECEIVED) : ''}
           <span class="muted small" style="flex:1;min-width:180px">${r.reason}</span>
           <span class="muted small">${dt(r.created_at)}</span>
           <strong>${money(r.final_amount)}</strong>
           ${waitCod
             ? html`<button class="btn sm primary" data-ropen="${r.order_code}">Đối soát &amp; xử lý</button>`
-            : html`<button class="btn sm primary" data-rapprove="${r.order_code}">${r.cod_status === 'NOT_COLLECTED' ? 'Kiểm tra & hoàn tất (không hoàn tiền)' : 'Kiểm tra & hoàn tất'}</button>`}
+            : html`<button class="btn sm primary" data-rapprove="${r.order_code}">${['NOT_COLLECTED', 'NOT_REQUIRED'].includes(r.cod_status) ? 'Kiểm tra & hoàn tất (không hoàn tiền)' : 'Kiểm tra & hoàn tất'}</button>`}
           <button class="btn sm danger" data-rreject="${r.order_code}">Từ chối</button>
         </div>`;
         }) : html`<p class="muted">Chưa có yêu cầu hoàn hàng nào đang chờ.</p>`}
@@ -75,7 +76,7 @@ export default {
         { h: 'Đơn hàng', cell: o => html`<a href="#" class="mono" data-open="${o.order_code}"><strong>${o.order_code}</strong></a><span class="sub nowrap">${dt(o.created_at)}</span>` },
         { h: 'Khách hàng', cell: o => html`${o.recipient_name}<span class="sub">${o.recipient_phone}</span>` },
         { h: 'Tổng tiền', cls: 'num', cell: o => html`<strong>${money(o.final_amount)}</strong><span class="sub">${num(o.item_qty)} sản phẩm${o.coupon_code_snapshot ? ' · mã ' + o.coupon_code_snapshot : ''}</span>` },
-        { h: 'Thanh toán', cell: o => html`${payBadge(o.payment_status)}<span class="sub">${METHOD_LABEL[o.payment_method] || '—'}${o.transaction_id ? ' · ' + o.transaction_id : ''}</span>` },
+        { h: 'Thanh toán', cell: o => html`${payBadge(o.payment_status, o.cod_status)}<span class="sub">${METHOD_LABEL[o.payment_method] || '—'}${o.transaction_id ? ' · ' + o.transaction_id : ''}</span>` },
         { h: 'Đơn hàng', cell: o => orderBadge(o.order_status) },
         { h: 'Vận chuyển', cell: o => html`${shipBadge(o.shipping_status)}${o.carrier_name ? html`<span class="sub">${o.carrier_name}${o.tracking_number ? ' · ' + o.tracking_number : ''}</span>` : ''}` },
         { h: '', cls: 'num', cell: o => html`<button class="btn sm" data-open="${o.order_code}">Xử lý</button>` },

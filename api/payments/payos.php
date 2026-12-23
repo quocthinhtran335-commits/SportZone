@@ -216,37 +216,64 @@ function payos_expiry_decision(array $order, array $payment, array $qr, array $f
     return ['review', 'Liên kết chưa đóng hoặc bằng chứng thu tiền chưa khớp.'];
 }
 
-function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array $fetched): ?string {
+// A signed same-link lookup may signal received funds without a transaction
+// that is complete enough to recognize any receipt. Keep this distinct from
+// technical/unlinked recovery failures. Never invent a reference or paid_at.
+function payos_flag_lookup_uncertainty_in_tx(array $order, array $payment, array $qr, string $linkId, array $data): void {
+    $paid = qr_amount($data['amountPaid'] ?? null);
+    $remaining = qr_amount($data['amountRemaining'] ?? null);
+    $status = strtoupper((string)($data['status'] ?? ''));
+    if (!in_array($status, ['PENDING', 'PAID', 'CANCELLED', 'EXPIRED', 'PROCESSING', 'UNDERPAID'], true)) $status = 'UNKNOWN';
+    $reason = PAYOS_TRANSFER_ISSUE . 'Thanh toán #' . (int)$payment['payment_id']
+        . '. Dữ liệu tra cứu có dấu hiệu nhận tiền hoặc chưa nhất quán (trạng thái ' . $status
+        . '; số tiền PayOS báo đã thu: ' . ($paid === null ? 'không rõ' : $paid . ' VND')
+        . '; còn lại: ' . ($remaining === null ? 'không rõ' : $remaining . ' VND')
+        . '; số dòng giao dịch: ' . count($data['transactions'])
+        . '). Chưa ghi nhận khoản thu từ dữ liệu này; tạm dừng yêu cầu thanh toán thêm.';
+    if (empty($qr['payment_link_id'])) {
+        // Identity checks have already passed. Keep only the ID for later
+        // verified webhooks, not the uncertain QR or checkout URL.
+        query('UPDATE QR_Payments SET payment_link_id=? WHERE payment_id=?', [$linkId, $payment['payment_id']]);
+    }
+    if (!one('SELECT 1 FROM Order_Tracking WHERE order_id=? AND note=? LIMIT 1', [$order['order_id'], $reason])) {
+        query('UPDATE Payments SET failure_reason=?,updated_at=UTC_TIMESTAMP() WHERE payment_id=?', [$reason, $payment['payment_id']]);
+        query('INSERT INTO Order_Tracking (order_id,status_update,note) VALUES (?,?,?)', [$order['order_id'], $order['order_status'], $reason]);
+    } elseif (!payos_has_transfer_issue($payment)) {
+        query('UPDATE Payments SET failure_reason=?,updated_at=UTC_TIMESTAMP() WHERE payment_id=?', [$reason, $payment['payment_id']]);
+    }
+}
+
+// Observation-only is used for a lookup which raced a newly saved link, or by
+// the expiry worker on its review path. It can record evidence to stop asking
+// for money, but cannot grant paid status, overwrite a link, or recover a QR.
+function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array $fetched, bool $observationOnly = false): ?string {
+    $unverifiedMsg = 'Liên kết PayOS đã tồn tại nhưng thiếu bằng chứng xác minh giao dịch. Đơn đã được đưa vào danh sách cần đối soát; không tạo giao dịch thanh toán mới.';
+    $technicalReview = static function (string $detail) use ($order, $payment, $qr, $observationOnly, $unverifiedMsg): string {
+        if (!$observationOnly) payos_flag_reconciliation_in_tx($order, $payment, $qr, $detail);
+        return $unverifiedMsg;
+    };
     if (!($fetched['ok'] ?? false)) {
-        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Không tra cứu được liên kết PayOS (' . (string)($fetched['error'] ?? '') . ')');
-        return 'Liên kết PayOS đã tồn tại nhưng chưa tra cứu được để xác minh. Đơn đã được đưa vào danh sách cần đối soát; không tạo giao dịch thanh toán mới.';
+        return $technicalReview('Không tra cứu được liên kết PayOS (' . (string)($fetched['error'] ?? '') . ')');
     }
     $lookup = $fetched['lookup'] ?? null;
-
-    $unverifiedMsg = 'Liên kết PayOS đã tồn tại nhưng thiếu bằng chứng xác minh giao dịch. Đơn đã được đưa vào danh sách cần đối soát; không tạo giao dịch thanh toán mới.';
     $d = $lookup['data'] ?? null;
     if (($lookup['code'] ?? '') !== '00' || !is_array($d)) {
-        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Phản hồi tra cứu PayOS không hợp lệ.');
-        return $unverifiedMsg;
+        return $technicalReview('Phản hồi tra cứu PayOS không hợp lệ.');
     }
     if (!payos_verify_lookup($lookup)) {
-        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Chữ ký phản hồi tra cứu liên kết PayOS không hợp lệ.');
-        return $unverifiedMsg;
+        return $technicalReview('Chữ ký phản hồi tra cứu liên kết PayOS không hợp lệ.');
     }
 
     $linkId = $d['id'] ?? ($d['paymentLinkId'] ?? null);
     if (!is_string($linkId) || !preg_match('/^[a-zA-Z0-9-]{16,100}$/D', $linkId)) {
-        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Thiếu mã liên kết PayOS hợp lệ khi tra cứu.');
-        return $unverifiedMsg;
+        return $technicalReview('Thiếu mã liên kết PayOS hợp lệ khi tra cứu.');
     }
     if ((!empty($qr['payment_link_id']) && $qr['payment_link_id'] !== $linkId)
         || (isset($d['paymentLinkId']) && $d['paymentLinkId'] !== $linkId)) {
-        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Mã liên kết PayOS khi tra cứu không khớp mã đã lưu.');
-        return $unverifiedMsg;
+        return $technicalReview('Mã liên kết PayOS khi tra cứu không khớp mã đã lưu.');
     }
     if (one('SELECT payment_id FROM QR_Payments WHERE payment_link_id=? AND payment_id<>?', [$linkId, $payment['payment_id']])) {
-        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Mã liên kết PayOS đã gắn với một thanh toán khác.');
-        return $unverifiedMsg;
+        return $technicalReview('Mã liên kết PayOS đã gắn với một thanh toán khác.');
     }
 
     $expectedAmount = (int)$payment['amount'];
@@ -256,11 +283,17 @@ function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array
         || (array_key_exists('currency', $d) && $d['currency'] !== null && $d['currency'] !== '' && $d['currency'] !== 'VND')
         || (isset($d['bin']) && $d['bin'] !== $qr['bank_id'])
         || (isset($d['accountNumber']) && $d['accountNumber'] !== $qr['account_no'])) {
-        payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Thông tin đơn hoặc số tiền trên liên kết PayOS không khớp.');
-        return $unverifiedMsg;
+        return $technicalReview('Thông tin đơn hoặc số tiền trên liên kết PayOS không khớp.');
     }
 
     $status = strtoupper((string)($d['status'] ?? ''));
+
+    $paid = qr_amount($d['amountPaid'] ?? null);
+    $remaining = qr_amount($d['amountRemaining'] ?? null);
+    $noFundsReported = $paid === 0 && $remaining === $expectedAmount && $d['transactions'] === [];
+    $receiptUncertain = ($paid !== null && $paid > 0)
+        || ($remaining !== null && $remaining !== $expectedAmount)
+        || $d['transactions'] !== [] || $status === 'PAID';
 
     // A signed lookup can get here before the corresponding webhook. A
     // recipient/description/reference-verified partial or extra transfer is
@@ -291,21 +324,21 @@ function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array
     }
 
     // Case 1 — Verified PAID via one matching transaction
-    if ($status === 'PAID') {
+    if ($status === 'PAID' && !$observationOnly) {
         $transactions = $d['transactions'] ?? null;
-        if (qr_amount($d['amountPaid'] ?? null) !== $expectedAmount
-            || qr_amount($d['amountRemaining'] ?? null) !== 0
+        if ($paid !== $expectedAmount
+            || $remaining !== 0
             || !is_array($transactions) || count($transactions) !== 1
             || !payos_matches_transfer($transactions[0], $qr, $expectedAmount)
             || (isset($d['bin']) && $d['bin'] !== $qr['bank_id'])
             || (isset($d['accountNumber']) && $d['accountNumber'] !== $qr['account_no'])) {
-            payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Bằng chứng giao dịch PAID trên PayOS không khớp đơn hàng.');
+            payos_flag_lookup_uncertainty_in_tx($order, $payment, $qr, $linkId, $d);
             return $unverifiedMsg;
         }
         $verifiedTx = $transactions[0];
         $ref = $verifiedTx['reference'];
         if (one("SELECT payment_id FROM Payments WHERE payment_method='BANK_TRANSFER' AND transaction_id=? AND payment_id<>?", ['payos:' . $ref, $payment['payment_id']])) {
-            payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Mã giao dịch ngân hàng trên PayOS đã được ghi nhận cho đơn khác.');
+            payos_flag_lookup_uncertainty_in_tx($order, $payment, $qr, $linkId, $d);
             return $unverifiedMsg;
         }
         $qrPayload = (is_string($d['qrCode'] ?? null) && strlen($d['qrCode']) >= 20 && strlen($d['qrCode']) <= 4000) ? $d['qrCode'] : $qr['qr_payload'];
@@ -315,8 +348,18 @@ function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array
         payos_mark_paid_in_tx($order, $payment, $verifiedTx['reference'], $verifiedTx['transactionDateTime'], 'Khôi phục giao dịch PayOS theo mã đối soát và xác nhận đã nhận tiền VietQR.');
         return null;
     }
-    // Case 2 — Verified PENDING link with full recipient & QR evidence
+    // Even if the individual transaction list is incomplete, a signed
+    // aggregate (or contradictory status/remaining/index) is enough to stop
+    // soliciting another payment, while not enough to mark any receipt.
+    if ($receiptUncertain) {
+        payos_flag_lookup_uncertainty_in_tx($order, $payment, $qr, $linkId, $d);
+        return $unverifiedMsg;
+    }
+    if ($observationOnly) return $unverifiedMsg;
+
+    // Case 2 — Verified PENDING, explicitly unpaid, with complete QR evidence
     if ($status === 'PENDING'
+        && $noFundsReported
         && (empty($qr['payment_link_id']) || (empty($qr['expires_at']) || strtotime($qr['expires_at'] . ' UTC') > time()))
         && !payos_has_transfer_issue($payment)
         && ($d['bin'] ?? '') === $qr['bank_id']
@@ -334,8 +377,7 @@ function payos_apply_lookup_in_tx(array $order, array $payment, array $qr, array
     }
 
     // Case 3 — Missing / mismatched / unverified evidence (or CANCELLED/EXPIRED)
-    payos_flag_reconciliation_in_tx($order, $payment, $qr, 'Trạng thái PayOS (' . ($status !== '' ? $status : 'UNKNOWN') . ') thiếu bằng chứng xác minh tài khoản nhận hoặc mã QR.');
-    return $unverifiedMsg;
+    return $technicalReview('Trạng thái PayOS (' . ($status !== '' ? $status : 'UNKNOWN') . ') thiếu bằng chứng chưa thu tiền, tài khoản nhận hoặc mã QR.');
 }
 
 function payos_recover_link(array $order, array $payment, array $qr): ?string {

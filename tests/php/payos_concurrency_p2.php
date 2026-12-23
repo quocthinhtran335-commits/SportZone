@@ -126,6 +126,32 @@ try {
     p2_check(one('SELECT payment_link_id FROM QR_Payments WHERE payment_id=704')['payment_link_id'] === $link,
         'Verified provider link ID is retained across expiry for later reconciliation');
 
+    // If authenticated evidence of possible receipt returns while another
+    // request saves the same link, do not overwrite it or ignore the evidence.
+    $qr = p2_order(705);
+    $link = 'fixture-link-p2-705';
+    $depth = 0; $nested = null;
+    $GLOBALS['payos_http_transport'] = function (string $method, string $path, ?array $data = null) use (&$depth, &$nested, $link, $owner, $qr): array {
+        if ($method === 'POST' && $path === '/v2/payment-requests') {
+            if ($depth++) return p2_create_response($data, $link);
+            $nested = qr_payment(['id'=>'SZ-P2-705'], $owner, true);
+            return ['code'=>'231'];
+        }
+        if ($method !== 'GET' || $path !== '/v2/payment-requests/' . $qr['provider_order_code']) throw new LogicException('Unexpected test traffic');
+        $data = ['id'=>$link,'orderCode'=>(int)$qr['provider_order_code'],'amount'=>125000,
+            'status'=>'PENDING','amountPaid'=>100000,'amountRemaining'=>25000,
+            'accountNumber'=>$qr['account_no'],'bin'=>$qr['bank_id'],'transactions'=>[]];
+        $signed = array_replace($data, ['transactions'=>'[]']);
+        return ['code'=>'00','data'=>$data,'signature'=>payos_signature($signed)];
+    };
+    $outer = qr_payment(['id'=>'SZ-P2-705'], $owner, true);
+    p2_check($nested['checkoutUrl'] !== null && $outer['reviewRequired'] && $outer['checkoutUrl'] === null && $outer['qrPayload'] === null,
+        'Signed receipt uncertainty racing a saved link blocks further payment');
+    p2_check(one('SELECT payment_link_id FROM QR_Payments WHERE payment_id=705')['payment_link_id'] === $link
+        && one('SELECT payment_status FROM Payments WHERE payment_id=705')['payment_status'] === 'PENDING'
+        && qr_payment(['id'=>'SZ-P2-705'], $owner)['reviewRequired'],
+        'Racing receipt observation retains identity and blocks status polls without recording money');
+
     $GLOBALS['payos_http_transport'] = fn()=>throw new LogicException('Provider should not be reached for a saturated bucket.');
     foreach (['qr-prepare-user'=>'901','qr-prepare-ip'=>client_ip()] as $purpose=>$identity) {
         throttle_clear('qr-prepare-user','901');

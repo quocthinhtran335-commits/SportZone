@@ -1,7 +1,7 @@
 <?php
 // Hoàn hàng theo yêu cầu của khách (api/shop/checkout.php: return_request).
 // Nạp qua api/admin/orders-actions.php (dùng chung lock_order, lock_payments, eff_pay, require_admin_actor).
-// Với đơn COD: phân biệt rõ đã thu (COLLECTED), chưa thu (NOT_COLLECTED) và chờ đối soát (PENDING_RECONCILIATION).
+// Với đơn COD: đã thu, chưa thu, chờ đối soát, hoặc đơn 0đ không cần thu.
 // Chỉ hoàn tất trả hàng khi đã xác định được tình trạng thu tiền.
 
 function a_return_receive(array $d, array $admin): array {
@@ -16,7 +16,7 @@ function a_return_receive(array $d, array $admin): array {
         if (!$r) fail('Không có yêu cầu hoàn hàng mới đang chờ cho đơn này.', 409);
         if ($o['order_status'] !== 'DELIVERED') fail('Chỉ ghi nhận chờ đối soát cho đơn đã giao.');
         $p = eff_pay($pays);
-        if (cod_collection_status($p) !== 'PENDING_RECONCILIATION') {
+        if (cod_collection_status($p, $o) !== 'PENDING_RECONCILIATION') {
             fail('Chỉ ghi nhận chờ đối soát cho đơn COD chưa xác định tình trạng thu tiền.', 409);
         }
         $adminNote = $note ?? 'Đã nhận hàng trả — chờ đối soát thu tiền COD.';
@@ -97,7 +97,7 @@ function a_return_approve(array $d, array $admin): array {
         if ($o['order_status'] !== 'DELIVERED') fail('Chỉ duyệt hoàn hàng cho đơn đã giao.');
         $p = eff_pay($pays);
         if (!$p) fail('Đơn chưa có thông tin thanh toán để xác định tình trạng thu tiền.', 409);
-        $codStatus = cod_collection_status($p);
+        $codStatus = cod_collection_status($p, $o);
         if ($codStatus === 'PENDING_RECONCILIATION') {
             fail('Đơn COD đang chờ đối soát thu tiền: hãy xác nhận đã thu hoặc xác nhận chưa thu tiền COD trước khi hoàn tất trả hàng.', 409);
         }
@@ -151,6 +151,8 @@ function a_return_approve(array $d, array $admin): array {
             $trackNote .= ' Tạo yêu cầu hoàn tiền ' . money_vn($refundAmt) . ' (chờ xác nhận đã chuyển tiền).';
         } elseif ($p['payment_status'] === 'SUCCESS' && $alreadyCommitted > 0) {
             $trackNote .= ' Khoản thanh toán đã có yêu cầu/giao dịch hoàn đủ tiền trước đó nên không tạo thêm yêu cầu hoàn.';
+        } elseif ($codStatus === 'NOT_REQUIRED') {
+            $trackNote .= ' Đơn COD 0đ không cần thu tiền, không phát sinh hoàn tiền.';
         } elseif ($codStatus === 'NOT_COLLECTED') {
             $trackNote .= ' Đơn COD đã xác nhận chưa thu tiền nên không phát sinh hoàn tiền.';
         } else {

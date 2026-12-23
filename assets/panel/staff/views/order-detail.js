@@ -7,7 +7,7 @@ import { api, html, $, openDialog, drawer, confirmBox, toast, money, dt, num, or
 export const CARRIERS = ['GHN', 'GHTK', 'Viettel Post', 'J&T Express', 'Ninja Van', 'Giao hàng nội bộ'];
 
 // ── Hộp thoại cập nhật vận chuyển (dùng cả ở trang Vận chuyển) ─────────────
-export function shipDialog({ code, next, shipment, onDone }) {
+export function shipDialog({ code, next, shipment, codStatus, onDone }) {
   const s = shipment || {};
   const fresh = s.shipping_status === 'CANCELLED';
   const options = (next || []).filter(v => v !== 'RETURNED');
@@ -25,7 +25,7 @@ export function shipDialog({ code, next, shipment, onDone }) {
       ${field('Dự kiến giao', 'eta', { type: 'datetime-local', value: fresh ? '' : toInput(s.estimated_delivery_at), hint: 'Giờ Việt Nam. Có thể để trống.' })}
       ${textarea('Ghi chú', 'note', { attrs: 'maxlength="300" rows="2"', hint: 'Bắt buộc khi giao thất bại. Ghi vào lịch sử đơn hàng.' })}
       ${s.shipping_status === 'FAILED' ? html`<div class="notice warn">Vận đơn đang giao thất bại. Thao tác <strong>Hoàn về kho (RETURNED)</strong> cần quản trị viên phê duyệt và thực hiện ở trang quản trị.</div>` : ''}
-      <div data-only="DELIVERED" hidden class="notice">Đơn chuyển sang <strong>Đã giao hàng</strong>. Với đơn COD, quản trị viên sẽ xác nhận thu tiền ở trang quản trị.</div>
+      <div data-only="DELIVERED" hidden class="notice">Đơn chuyển sang <strong>Đã giao hàng</strong>. ${codStatus === 'NOT_REQUIRED' ? 'Đơn 0đ không cần xác nhận thu tiền.' : 'Với đơn COD, quản trị viên sẽ xác nhận thu tiền ở trang quản trị.'}</div>
     </div>`,
     onOpen(form) {
       const sync = () => { const v = form.elements.status.value; form.querySelectorAll('[data-only]').forEach(n => { n.hidden = n.dataset.only !== v; }); };
@@ -48,6 +48,7 @@ function view(d) {
   return html`
     <div class="od-head"><h2 class="mono">#${o.order_code}</h2>${orderBadge(o.order_status)}<span class="muted small">Đặt lúc ${dt(o.created_at)}</span></div>
     ${a.confirm_blocked ? html`<div class="notice warn" style="margin-bottom:14px">${a.confirm_blocked} Việc xác nhận thu tiền do quản trị viên thực hiện ở trang quản trị.</div>` : ''}
+    ${a.ship_blocked ? html`<div class="notice warn" role="alert" style="margin-bottom:14px">${a.ship_blocked}</div>` : ''}
     <div class="od-actions">
       ${a.confirm ? html`<button class="btn primary" data-act="confirm">Xác nhận đơn</button>` : ''}
       ${shipNext.length ? html`<button class="btn ${a.confirm ? '' : 'primary'}" data-act="ship">Cập nhật vận chuyển</button>` : ''}
@@ -67,9 +68,9 @@ function view(d) {
       ], d.items)}</section>
 
     <section class="panel"><div class="panel-head"><h2>Thanh toán phục vụ giao hàng</h2></div>
-      ${f.payment_status ? html`<div class="paybox"><div class="top"><span>${METHOD_LABEL[f.payment_method] || '—'}</span>${payBadge(f.payment_status)}
+      ${f.payment_status ? html`<div class="paybox"><div class="top"><span>${METHOD_LABEL[f.payment_method] || '—'}</span>${payBadge(f.payment_status, f.cod_status)}
         ${f.cod_due != null ? html`<strong class="right">Thu hộ (COD): ${money(f.cod_due)}</strong>` : ''}</div></div>` : html`<p class="muted">Chưa có trạng thái thanh toán.</p>`}
-      <p class="muted small" style="margin-top:10px">Xác nhận thu tiền và hoàn tiền do quản trị viên thực hiện.</p></section>
+      <p class="muted small" style="margin-top:10px">${f.cod_status === 'NOT_REQUIRED' ? 'Đơn 0đ không cần thu hay hoàn tiền.' : 'Xác nhận thu tiền và hoàn tiền do quản trị viên thực hiện.'}</p></section>
 
     <section class="panel"><div class="panel-head"><h2>Vận chuyển</h2>${shipNext.length ? html`<button class="btn sm right" data-act="ship">Cập nhật</button>` : ''}</div>
       ${ship ? html`<dl class="kv"><dt>Trạng thái</dt><dd>${shipBadge(ship.shipping_status)}</dd><dt>Đơn vị vận chuyển</dt><dd>${ship.carrier_name}</dd><dt>Mã vận đơn</dt><dd class="mono">${ship.tracking_number || '—'}</dd>
@@ -101,7 +102,7 @@ export async function openOrder(code, { onChange } = {}) {
       if (!await confirmBox({ title: 'Xác nhận đơn hàng?', message: 'Đơn chuyển sang “Đang chuẩn bị”. Lượt dùng mã giảm giá (nếu có) được ghi nhận là đã dùng.', ok: 'Xác nhận đơn' })) return;
       return update(await api.post('order_confirm', { code: o().order_code }), 'Đã xác nhận đơn hàng');
     }
-    if (a === 'ship') return shipDialog({ code: o().order_code, next: (d.allowed.ship || []).filter(v => v !== 'RETURNED'), shipment: d.shipment, onDone: r => update(r) });
+    if (a === 'ship') return shipDialog({ code: o().order_code, next: (d.allowed.ship || []).filter(v => v !== 'RETURNED'), shipment: d.shipment, codStatus: d.fulfillment?.cod_status, onDone: r => update(r) });
   }
 
   async function handleAction(e) {

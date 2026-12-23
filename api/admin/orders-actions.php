@@ -20,9 +20,17 @@ function lock_payments(int $orderId): array {
     return query('SELECT * FROM Payments WHERE order_id=? ORDER BY payment_id FOR UPDATE', [$orderId])->fetchAll();
 }
 function eff_pay(array $pays): ?array {
-    $pick = null;
-    foreach ($pays as $p) { if ($p['payment_status'] === 'SUCCESS') return $p; $pick = $p; }
-    return $pick;
+    // Cùng ưu tiên với eff_payment_sql(): SUCCESS mới nhất, nếu không thì lần thử mới nhất.
+    foreach (array_reverse($pays) as $p) { if ($p['payment_status'] === 'SUCCESS') return $p; }
+    return $pays ? end($pays) : null;
+}
+
+// Gọi sau khi đã khóa Orders và Payments. Đọc ledger hiện tại dưới khóa,
+// không dựa trên snapshot cũ của giao dịch hoặc cờ trả về cho panel.
+function locked_payment_refund_committed(?array $payment): int {
+    if (!$payment || $payment['payment_status'] !== 'SUCCESS' || (int)$payment['amount'] <= 0) return 0;
+    return (int)one("SELECT COALESCE(SUM(amount),0) AS s FROM Refunds
+        WHERE payment_id=? AND status IN ('PENDING','SUCCESS') FOR UPDATE", [$payment['payment_id']])['s'];
 }
 
 // Hủy đơn: hoàn kho đúng một lần (event_key duy nhất), trả lượt coupon, đóng thanh toán chờ,
@@ -61,6 +69,8 @@ function a_order_confirm(array $d, array $admin): array {
             fail('Đơn COD đã được đánh dấu chưa thu hoặc không còn ở trạng thái chờ xác nhận. Cần đối soát trước khi xử lý.', 409, 'COD_RECONCILIATION_REQUIRED');
         }
         if ($p['payment_method'] !== 'COD' && $p['payment_status'] !== 'SUCCESS') fail('Đơn chuyển khoản: cần xác nhận đã nhận tiền (xác thực thanh toán) trước khi xử lý.');
+        $refundBlocked = refund_fulfillment_blocked_reason($p, locked_payment_refund_committed($p));
+        if ($refundBlocked !== null) fail($refundBlocked, 409, 'ORDER_REFUND_RECONCILIATION_REQUIRED');
         query("UPDATE Orders SET order_status='PROCESSING' WHERE order_id=?", [$o['order_id']]);
         query("UPDATE Coupon_Usage SET status='USED' WHERE order_id=? AND status='RESERVED'", [$o['order_id']]);
         track((int)$o['order_id'], 'PROCESSING', 'Cửa hàng xác nhận đơn, bắt đầu chuẩn bị hàng.', (int)$admin['user_id']);

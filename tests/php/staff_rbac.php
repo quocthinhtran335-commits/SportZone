@@ -133,7 +133,7 @@ try {
     check(a_orders($staff)['total'] === 3 && a_orders($admin)['total'] === 5, 'STAFF chỉ tìm theo số điện thoại người nhận của đơn cần xử lý');
     $_GET = ['q' => 'SZ-RBAC-FAIL'];
     $staffRow = a_orders($staff)['rows'][0];
-    check(array_keys($staffRow) === ['order_id','order_code','order_status','created_at','recipient_name','recipient_phone','payment_method','payment_status','shipping_status','carrier_name','tracking_number','item_qty'],
+    check(array_keys($staffRow) === ['order_id','order_code','order_status','created_at','recipient_name','recipient_phone','payment_method','payment_status','cod_status','shipping_status','carrier_name','tracking_number','item_qty'],
         'danh sách đơn STAFF chỉ có cột đã duyệt');
     check($staffRow['recipient_phone'] === '0900000001' && $staffRow['item_qty'] === 2 && $staffRow['payment_status'] === 'SUCCESS',
         'STAFF vẫn xem được số lượng, số người nhận và trạng thái thanh toán để xử lý');
@@ -148,7 +148,7 @@ try {
         'vận chuyển STAFF không có PII người nhận sau khi đã giao');
     check(array_keys($dFailStaff) === ['order','items','fulfillment','shipment','tracking','allowed']
         && array_keys($dFailStaff['items'][0]) === ['product_name_snapshot','sku_snapshot','size_snapshot','color_snapshot','quantity','image']
-        && array_keys($dFailStaff['fulfillment']) === ['payment_method','payment_status','cod_due']
+        && array_keys($dFailStaff['fulfillment']) === ['payment_method','payment_status','cod_due','cod_status']
         && !array_key_exists('checkout_key', $dFailStaff['order']) && !array_key_exists('email', $dFailStaff['order']),
         'chi tiết đơn STAFF không có thanh toán thô, hủy/hoàn tiền, giá sản phẩm hoặc PII tài khoản');
     check($dPendStaff['fulfillment']['cod_due'] === 500000 && $dFailStaff['fulfillment']['cod_due'] === null,

@@ -75,11 +75,18 @@ function payos_expire_one(array $candidate, bool $apply = false): array {
             query("UPDATE Orders SET order_status='CANCELLED',cancelled_at=UTC_TIMESTAMP(),cancel_reason=? WHERE order_id=?", [$detail, $oid]);
             query("INSERT INTO Order_Tracking (order_id,status_update,note,changed_by) VALUES (?,'CANCELLED',?,NULL)",
                   [$oid, 'Hệ thống hủy đơn, hoàn kho: ' . $detail]);
-        } elseif (payos_has_transfer_issue($payment)) {
-            // Advance the retry window without replacing evidence of transferred funds.
-            query('UPDATE Payments SET updated_at=UTC_TIMESTAMP() WHERE payment_id=?', [$pid]);
         } else {
-            payos_flag_reconciliation_in_tx($order, $payment, $qr, 'QR quá hạn: ' . $detail);
+            // Preserve signed same-identity receipt ambiguity discovered at
+            // expiry, even on an incomplete transaction list. This path only
+            // observes evidence: it cannot recognize money or recover a QR.
+            payos_apply_lookup_in_tx($order, $payment, $qr, $fetched, true);
+            $payment = one('SELECT * FROM Payments WHERE payment_id=? FOR UPDATE', [$pid]);
+            if (payos_has_transfer_issue($payment)) {
+                // Advance the retry window without replacing receipt evidence.
+                query('UPDATE Payments SET updated_at=UTC_TIMESTAMP() WHERE payment_id=?', [$pid]);
+            } else {
+                payos_flag_reconciliation_in_tx($order, $payment, $qr, 'QR quá hạn: ' . $detail);
+            }
         }
         return [$action, $detail];
     });

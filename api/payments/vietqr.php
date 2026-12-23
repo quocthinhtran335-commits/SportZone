@@ -93,6 +93,13 @@ function qr_payment(array $data, array $user, bool $prepare = false): array {
                 if (isset($reconcileError) && !payos_has_transfer_issue($p)) {
                     return ['__reconcileError' => $reconcileError];
                 }
+            } elseif ($isPending && $remote['outcome'] === 'lookup') {
+                // Another request saved the link, or the QR expired while GET
+                // was in flight. Ignore stale technical failures, but not
+                // authenticated receipt uncertainty for the same identity.
+                payos_apply_lookup_in_tx($o, $p, $q, $remote['fetched'], true);
+                $p = one('SELECT * FROM Payments WHERE payment_id=? FOR UPDATE', [$p['payment_id']]);
+                $q = one('SELECT * FROM QR_Payments WHERE payment_id=? FOR UPDATE', [$p['payment_id']]);
             } elseif ($o['order_status'] === 'CANCELLED' && $p['payment_status'] === 'CANCELLED'
                 && $remote['outcome'] === 'created') {
                 // A signed create response arrived after local cancellation; the first cancel may have raced it.

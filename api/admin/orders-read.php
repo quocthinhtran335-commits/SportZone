@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../core/cod-status.php';
 // Đọc / truy vấn đơn hàng, vận chuyển, đối soát, hoàn hàng và xuất CSV (có ghi nhật ký xuất).
 // Quy ước trạng thái: CANCELLED và RETURNED là các trạng thái đã đóng (không còn xử lý).
 
@@ -36,7 +37,8 @@ function cod_payment_requires_reconciliation(array $order, ?array $payment): boo
 
 // Điều kiện này được dùng đồng thời khi dựng cờ can_reject và khi API thực thi.
 function payment_rejection_allowed(array $order, array $payment, ?array $qr = null): bool {
-    if (($payment['payment_status'] ?? '') !== 'PENDING'
+    if (cod_no_collection_needed($order, $payment)
+        || ($payment['payment_status'] ?? '') !== 'PENDING'
         || !order_is_active((string)($order['order_status'] ?? ''))
         || ($payment['payment_method'] ?? '') === 'VN_PAY') {
         return false;
@@ -53,7 +55,24 @@ function payment_rejection_allowed(array $order, array $payment, ?array $qr = nu
         && str_starts_with((string)($payment['failure_reason'] ?? ''), 'PayOS cần đối soát:');
 }
 
-function shipment_next_for_order(array $order, ?array $payment, ?string $shipStatus, bool $allowReturn = true): array {
+// Giữ lịch sử Payment SUCCESS, nhưng không giao thêm hàng khi toàn bộ
+// khoản tiền dương đã được hoàn hoặc đang có yêu cầu hoàn. Chỉ tính
+// PENDING/SUCCESS; yêu cầu FAILED/CANCELLED không còn cam kết tiền.
+function refund_fulfillment_blocked_reason(?array $payment, int $committed): ?string {
+    return ($payment['payment_status'] ?? '') === 'SUCCESS'
+        && (int)($payment['amount'] ?? 0) > 0 && $committed >= (int)$payment['amount']
+        ? 'Đơn đã/đang hoàn đủ tiền đã thu. Cần quản trị viên đối soát trước khi xác nhận hoặc bàn giao.'
+        : null;
+}
+function shipment_refund_blocked_reason(array $order, ?array $payment, ?string $shipStatus, int $committed): ?string {
+    // Không bắt đầu bàn giao hoặc giao lại; vẫn ghi nhận sự kiện thực tế
+    // của hàng đã ở đơn vị vận chuyển và cho phép hoàn về kho.
+    if ($order['order_status'] !== 'PROCESSING'
+        && !($order['order_status'] === 'SHIPPING' && $shipStatus === 'FAILED')) return null;
+    return refund_fulfillment_blocked_reason($payment, $committed);
+}
+
+function shipment_next_for_order(array $order, ?array $payment, ?string $shipStatus, bool $allowReturn = true, int $committed = 0): array {
     $next = ship_next((string)$order['order_status'], $shipStatus, $allowReturn);
     // Các bản ghi COD FAILED cũ phải được đối soát trước khi bàn giao cho đơn
     // vị vận chuyển. Luồng FAILED -> IN_TRANSIT -> RETURNED vẫn do vận chuyển
@@ -61,12 +80,15 @@ function shipment_next_for_order(array $order, ?array $payment, ?string $shipSta
     if (cod_payment_requires_reconciliation($order, $payment) && $order['order_status'] === 'PROCESSING') {
         $next = array_values(array_filter($next, static fn($status) => $status !== 'PICKED_UP'));
     }
+    if (shipment_refund_blocked_reason($order, $payment, $shipStatus, $committed) !== null) {
+        $next = array_values(array_filter($next, static fn($status) => !in_array($status, ['PICKED_UP', 'IN_TRANSIT'], true)));
+    }
     return $next;
 }
 
 // Chi tiết ADMIN/STAFF phải phản ánh cùng điều kiện nhận đơn như a_order_confirm().
 // Chỉ COD đang chờ hoặc phương thức khác đã thu tiền mới được xác nhận.
-function order_confirm_blocked_reason(?array $payment): ?string {
+function order_confirm_blocked_reason(?array $payment, int $committed = 0): ?string {
     $method = $payment['payment_method'] ?? '';
     $status = $payment['payment_status'] ?? '';
     if ($method === '') return 'Đơn chưa có thông tin thanh toán.';
@@ -74,21 +96,14 @@ function order_confirm_blocked_reason(?array $payment): ?string {
         return $status === 'PENDING' ? null
             : 'Đơn COD không còn ở trạng thái chờ xác nhận. Cần đối soát trước khi xử lý.';
     }
-    return $status === 'SUCCESS' ? null : 'Đơn chuyển khoản: cần xác nhận đã nhận tiền trước khi xử lý.';
-}
-
-function cod_collection_status(?array $payment): ?string {
-    if (!$payment || ($payment['payment_method'] ?? '') !== 'COD') return null;
-    $ps = $payment['payment_status'] ?? '';
-    if ($ps === 'SUCCESS') return 'COLLECTED';
-    if (in_array($ps, ['FAILED', 'CANCELLED'], true)) return 'NOT_COLLECTED';
-    return 'PENDING_RECONCILIATION';
+    return $status === 'SUCCESS' ? refund_fulfillment_blocked_reason($payment, $committed)
+        : 'Đơn chuyển khoản: cần xác nhận đã nhận tiền trước khi xử lý.';
 }
 
 // ── Danh sách đơn ──────────────────────────────────────────────────────────
 // Chỉ chia sẻ thông tin người nhận trong lúc còn cần xử lý giao hàng.
 const STAFF_FULFILLMENT_SQL = "o.order_status IN ('PENDING','PROCESSING','SHIPPING')";
-const STAFF_COD_DUE_SQL = "CASE WHEN " . STAFF_FULFILLMENT_SQL . " AND p.payment_method='COD' AND p.payment_status IN ('PENDING','FAILED') THEN p.amount ELSE NULL END AS cod_due";
+const STAFF_COD_DUE_SQL = "CASE WHEN " . STAFF_FULFILLMENT_SQL . " AND p.payment_method='COD' AND p.payment_status IN ('PENDING','FAILED') AND NOT " . COD_NO_COLLECTION_SQL . " THEN p.amount ELSE NULL END AS cod_due";
 
 function orders_filter(bool $isAdmin): array {
     $where = ['1=1']; $args = [];
@@ -100,7 +115,10 @@ function orders_filter(bool $isAdmin): array {
         if ($isAdmin) $args[] = like($q);
     }
     if (($s = get_enum('status', ORDER_STATUSES)) !== '') { $where[] = 'o.order_status=?'; $args[] = $s; }
-    if (($s = get_enum('pay', ['PENDING', 'SUCCESS', 'FAILED', 'CANCELLED'])) !== '') { $where[] = 'p.payment_status=?'; $args[] = $s; }
+    if (($s = get_enum('pay', ['PENDING', 'SUCCESS', 'FAILED', 'CANCELLED', 'NOT_REQUIRED'])) !== '') {
+        if ($s === 'NOT_REQUIRED') $where[] = COD_NO_COLLECTION_SQL;
+        else { $where[] = 'p.payment_status=? AND NOT ' . COD_NO_COLLECTION_SQL; $args[] = $s; }
+    }
     if (($s = get_enum('method', array_keys(PAY_LABEL))) !== '') { $where[] = 'p.payment_method=?'; $args[] = $s; }
     if (($s = get_enum('ship', array_keys(SHIP_LABEL))) !== '') { $where[] = 's.shipping_status=?'; $args[] = $s; }
     if (($f = date_arg('from')) !== null) { $where[] = 'o.created_at>=?'; $args[] = vn_start_utc($f); }
@@ -122,7 +140,7 @@ function a_orders(array $actor): array {
         ? 'o.total_amount,o.discount_amount,o.shipping_fee,o.final_amount,o.coupon_code_snapshot,o.recipient_name,o.recipient_phone,u.user_id,u.email,u.full_name AS user_name,p.payment_id,p.transaction_id'
         : "CASE WHEN $active THEN o.recipient_name END AS recipient_name, CASE WHEN $active THEN o.recipient_phone END AS recipient_phone";
     $rows = query("SELECT o.order_id,o.order_code,o.order_status,o.created_at,$privateCols,
-        p.payment_method,p.payment_status,s.shipping_status,s.carrier_name,s.tracking_number,
+        p.payment_method,p.payment_status," . COD_COLLECTION_STATUS_SQL . ",s.shipping_status,s.carrier_name,s.tracking_number,
         (SELECT COALESCE(SUM(oi.quantity),0) FROM Order_Items oi WHERE oi.order_id=o.order_id) AS item_qty
         $from WHERE $w ORDER BY o.order_id DESC LIMIT $size OFFSET $offset", $args)->fetchAll();
     $rows = array_map(fn($r) => cast($r, ['order_id', 'total_amount', 'discount_amount', 'shipping_fee', 'final_amount', 'user_id', 'payment_id', 'item_qty'], [], ['created_at']), $rows);
@@ -131,6 +149,41 @@ function a_orders(array $actor): array {
     $out = paged($rows, $total, $page, $size);
     $out['counts'] = $counts;
     return $out;
+}
+
+// Số còn có thể thử lại theo từng yêu cầu đã thất bại/hủy. Mỗi lần thử
+// kế thừa đúng nguồn cùng đơn/thanh toán/hồ sơ trả hàng. Khoản đang chờ
+// và đã hoàn ở bất kỳ nhánh con nào đều tiêu hạn mức của các nguồn tổ tiên.
+// Không gộp khoản hoàn thủ công không có liên kết vào một hồ sơ trả hàng.
+function refund_retry_budgets(array $refunds): array {
+    $rows = []; $paths = []; $budgets = [];
+    foreach ($refunds as $r) $rows[(int)$r['refund_id']] = $r;
+    foreach ($rows as $id => $r) {
+        $path = [$id];
+        $source = $r;
+        while (($parent = $source['retry_of_refund_id'] ?? null) !== null) {
+            $parent = (int)$parent;
+            if (!isset($rows[$parent]) || in_array($parent, $path, true)) return []; // Dữ liệu cũ lỗi: cần đối soát.
+            $source = $rows[$parent];
+            if (!in_array($source['status'], ['FAILED','CANCELLED'], true)
+                || (int)$source['order_id'] !== (int)$r['order_id']
+                || (int)$source['payment_id'] !== (int)$r['payment_id']
+                || ($source['return_id'] === null ? null : (int)$source['return_id']) !== ($r['return_id'] === null ? null : (int)$r['return_id'])) return [];
+            $path[] = $parent;
+        }
+        $paths[$id] = $path;
+        if (in_array($r['status'], ['FAILED','CANCELLED'], true)) $budgets[$id] = (int)$r['amount'];
+    }
+    foreach ($rows as $id => $r) {
+        if (!in_array($r['status'], ['PENDING','SUCCESS'], true)) continue;
+        foreach (array_slice($paths[$id], 1) as $parent) $budgets[$parent] -= (int)$r['amount'];
+    }
+    $remaining = [];
+    foreach ($budgets as $id => $budget) {
+        foreach ($paths[$id] as $ancestor) $budget = min($budget, $budgets[$ancestor]);
+        $remaining[$id] = max(0, $budget);
+    }
+    return $remaining;
 }
 
 // ── Chi tiết đơn ───────────────────────────────────────────────────────────
@@ -144,21 +197,25 @@ function order_detail_staff(string $code): array {
         CASE WHEN $active THEN o.recipient_phone END AS recipient_phone,
         CASE WHEN $active THEN o.shipping_address END AS shipping_address,
         CASE WHEN $active THEN o.customer_note END AS customer_note,
-        p.payment_method,p.payment_status,$due
+        p.payment_method,p.payment_status,p.amount AS payment_amount,
+        (SELECT COALESCE(SUM(r.amount),0) FROM Refunds r WHERE r.payment_id=p.payment_id AND r.status IN ('PENDING','SUCCESS')) AS refund_committed,$due," . COD_COLLECTION_STATUS_SQL . "
         FROM Orders o LEFT JOIN Payments p ON p.payment_id=" . eff_payment_sql('o') . ' WHERE o.order_code=?', [$code]);
     if (!$o) fail('Không tìm thấy đơn hàng.', 404);
     $orderId = (int)$o['order_id'];
     $method = $o['payment_method'];
     $status = $o['payment_status'];
-    $fulfillment = ['payment_method' => $method, 'payment_status' => $status, 'cod_due' => $o['cod_due'] === null ? null : (int)$o['cod_due']];
-    unset($o['payment_method'], $o['payment_status'], $o['cod_due']);
+    $fulfillment = ['payment_method' => $method, 'payment_status' => $status, 'cod_due' => $o['cod_due'] === null ? null : (int)$o['cod_due'], 'cod_status' => $o['cod_status']];
+    // Số tiền dùng nội bộ cho quyết định giao hàng, không đưa vào dữ liệu STAFF.
+    $payment = ['payment_method' => $method, 'payment_status' => $status, 'amount' => $o['payment_amount']];
+    $refundCommitted = (int)$o['refund_committed'];
+    unset($o['payment_method'], $o['payment_status'], $o['cod_due'], $o['cod_status'], $o['payment_amount'], $o['refund_committed']);
     $items = query('SELECT oi.product_name_snapshot,oi.sku_snapshot,oi.size_snapshot,oi.color_snapshot,oi.quantity,
         (SELECT i.image_url FROM Product_Images i WHERE i.product_id=v.product_id ORDER BY i.is_primary DESC,i.sort_order,i.image_id LIMIT 1) AS image
         FROM Order_Items oi JOIN Product_Variants v ON v.variant_id=oi.variant_id WHERE oi.order_id=? ORDER BY oi.order_item_id', [$orderId])->fetchAll();
     $ship = one('SELECT shipping_status,carrier_name,tracking_number,shipped_at,estimated_delivery_at,delivered_at FROM Shipments WHERE order_id=?', [$orderId]);
     $track = query('SELECT status_update,created_at FROM Order_Tracking WHERE order_id=? ORDER BY tracking_id DESC', [$orderId])->fetchAll();
     $pending = $o['order_status'] === 'PENDING';
-    $confirmBlocked = $pending ? order_confirm_blocked_reason(['payment_method' => $method, 'payment_status' => $status]) : null;
+    $confirmBlocked = $pending ? order_confirm_blocked_reason($payment, $refundCommitted) : null;
     return [
         'order' => cast($o, ['order_id'], [], ['created_at', 'delivered_at', 'cancelled_at']),
         'items' => array_map(fn($i) => cast($i, ['quantity']), $items),
@@ -169,7 +226,8 @@ function order_detail_staff(string $code): array {
             'confirm' => $pending && $confirmBlocked === null,
             'confirm_blocked' => $confirmBlocked,
             'cancel' => false,
-            'ship' => shipment_next_for_order($o, ['payment_method' => $method, 'payment_status' => $status], $ship['shipping_status'] ?? null, false),
+            'ship' => shipment_next_for_order($o, $payment, $ship['shipping_status'] ?? null, false, $refundCommitted),
+            'ship_blocked' => shipment_refund_blocked_reason($o, $payment, $ship['shipping_status'] ?? null, $refundCommitted),
         ],
     ];
 }
@@ -210,24 +268,27 @@ function order_detail(string $code, array $actor): array {
         $reason = (string)($p['failure_reason'] ?? '');
         $isPayosFlagged = str_starts_with($reason, 'PayOS cần đối soát:');
         $hasPayosTransferIssue = str_starts_with($reason, 'PayOS cần đối soát giao dịch:');
-        $canConfirm = $isAdmin && $p['payment_method'] !== 'VN_PAY' && !$isPayos && !$hasSuccess && (
+        $noCollection = cod_no_collection_needed($o, $p);
+        $canConfirm = $isAdmin && !$noCollection && $p['payment_method'] !== 'VN_PAY' && !$isPayos && !$hasSuccess && (
             ($active && in_array($ps, ['PENDING', 'FAILED'], true) && (!$isCod || $st === 'DELIVERED')) ||
             (!$active && !$isCod && in_array($ps, ['PENDING', 'FAILED', 'CANCELLED'], true)));
         $payOut[] = array_merge(cast($p, ['payment_id', 'order_id', 'amount'], [], ['paid_at', 'created_at', 'updated_at']), [
             'refunded' => $committed, 'refunded_done' => $done,
             'refundable' => $ps === 'SUCCESS' ? max(0, (int)$p['amount'] - $committed) : 0,
             'can_confirm' => $canConfirm,
+            'cod_status' => cod_collection_status($p, $o),
             'can_reject' => $isAdmin && payment_rejection_allowed($o, $p, $qr),
             'can_payos_reconcile' => $isAdmin && ($qr['provider'] ?? '') === 'PAYOS' && ($isPayosUnlinked || $isPayosFlagged || $hasPayosTransferIssue) && $ps === 'PENDING' && $active,
-            'confirm_hint' => $isCod ? 'COD: chỉ xác nhận sau khi đơn đã giao và đã thu tiền mặt.' : 'Chuyển khoản: nhập mã giao dịch ngân hàng và đúng số tiền cần thu.',
+            'confirm_hint' => $noCollection ? 'Đơn 0đ không cần thu tiền.' : ($isCod ? 'COD: chỉ xác nhận sau khi đơn đã giao và đã thu tiền mặt.' : 'Chuyển khoản: nhập mã giao dịch ngân hàng và đúng số tiền cần thu.'),
         ]);
     }
     $effPay = null;
     foreach ($payOut as $p) if ($p['payment_status'] === 'SUCCESS') $effPay = $p;
     if (!$effPay && $payOut) $effPay = end($payOut);
-    $codStatus = cod_collection_status($effPay);
+    $codStatus = cod_collection_status($effPay, $o);
     $shipStatus = $ship['shipping_status'] ?? null;
-    $confirmBlocked = $st === 'PENDING' ? order_confirm_blocked_reason($effPay) : null;
+    $refundCommitted = (int)($effPay['refunded'] ?? 0);
+    $confirmBlocked = $st === 'PENDING' ? order_confirm_blocked_reason($effPay, $refundCommitted) : null;
     $retRows = query('SELECT * FROM Returns WHERE order_id=? ORDER BY return_id DESC', [$oid])->fetchAll();
     $returnItems = $retRows ? query('SELECT ri.return_id,ri.return_item_id,ri.order_item_id,ri.quantity,ri.restock_quantity,
         oi.product_name_snapshot,oi.sku_snapshot,oi.size_snapshot,oi.color_snapshot
@@ -249,18 +310,25 @@ function order_detail(string $code, array $actor): array {
             'can_reject' => $isAdmin && $inProgress,
         ]);
     }
+    $retryBudgets = refund_retry_budgets($refunds);
+    $refundableByPayment = array_column($payOut, 'refundable', 'payment_id');
+    $refundsOut = array_map(fn($r) => array_merge(
+        cast($r, ['refund_id','payment_id','order_id','return_id','retry_of_refund_id','amount'], [], ['refunded_at','created_at','updated_at']),
+        ['retryable' => min((int)($refundableByPayment[$r['payment_id']] ?? 0), (int)($retryBudgets[$r['refund_id']] ?? 0))]
+    ), $refunds);
     $allowed = [
         'confirm' => $st === 'PENDING' && $confirmBlocked === null,
         'confirm_blocked' => $confirmBlocked,
         'cancel' => $isAdmin && in_array($st, ['PENDING', 'PROCESSING'], true) && in_array($shipStatus, [null, 'PENDING', 'CANCELLED'], true),
-        'cancel_needs_refund' => $hasSuccess,
-        'ship' => shipment_next_for_order($o, $effPay, $shipStatus, $isAdmin),
+        'cancel_needs_refund' => count(array_filter($payOut, fn($p) => $p['refundable'] > 0)) > 0,
+        'ship' => shipment_next_for_order($o, $effPay, $shipStatus, $isAdmin, $refundCommitted),
+        'ship_blocked' => shipment_refund_blocked_reason($o, $effPay, $shipStatus, $refundCommitted),
     ];
     return [
         'order' => cast($o, ['order_id', 'user_id', 'coupon_id', 'total_amount', 'discount_amount', 'shipping_fee', 'final_amount'], [], ['payment_due_at', 'delivered_at', 'cancelled_at', 'created_at', 'updated_at']),
         'items' => array_map(fn($i) => cast($i, ['order_item_id', 'order_id', 'variant_id', 'quantity', 'unit_price', 'discount_amount', 'line_total', 'product_id']), $items),
         'payments' => $payOut,
-        'refunds' => array_map(fn($r) => cast($r, ['refund_id', 'payment_id', 'order_id', 'amount'], [], ['refunded_at', 'created_at', 'updated_at']), $refunds),
+        'refunds' => $refundsOut,
         'shipment' => $ship ? cast($ship, ['shipment_id', 'order_id'], [], ['shipped_at', 'estimated_delivery_at', 'delivered_at', 'created_at', 'updated_at']) : null,
         'tracking' => array_map(fn($t) => cast($t, ['tracking_id'], [], ['created_at']), $track),
         'returns' => $returnsOut,
@@ -287,13 +355,19 @@ function a_shipments(array $actor): array {
         ? 'o.recipient_name,o.recipient_phone,o.shipping_address,o.final_amount'
         : "CASE WHEN $active THEN o.recipient_name END AS recipient_name, CASE WHEN $active THEN o.recipient_phone END AS recipient_phone, CASE WHEN $active THEN o.shipping_address END AS shipping_address," . STAFF_COD_DUE_SQL;
     $rows = query("SELECT o.order_id,o.order_code,o.order_status,$privateCols,o.created_at,o.delivered_at AS order_delivered_at,
-        p.payment_method,p.payment_status,s.shipping_status,s.carrier_name,s.tracking_number,s.shipped_at,s.estimated_delivery_at,s.delivered_at
+        p.payment_method,p.payment_status,p.amount AS payment_amount,
+        (SELECT COALESCE(SUM(r.amount),0) FROM Refunds r WHERE r.payment_id=p.payment_id AND r.status IN ('PENDING','SUCCESS')) AS refund_committed,
+        " . COD_COLLECTION_STATUS_SQL . ",s.shipping_status,s.carrier_name,s.tracking_number,s.shipped_at,s.estimated_delivery_at,s.delivered_at
         $from WHERE {$cond[$stage]} ORDER BY " . ($stage === 'done' || $stage === 'returned' ? 'o.order_id DESC LIMIT 60' : 'o.order_id ASC LIMIT 200'))->fetchAll();
     $rows = array_map(function ($r) use ($isAdmin) {
         $r = cast($r, ['order_id', 'final_amount', 'cod_due'], [], ['created_at', 'order_delivered_at', 'shipped_at', 'estimated_delivery_at', 'delivered_at']);
-        $r['next'] = shipment_next_for_order($r, $r['payment_method'] === null ? null : [
-            'payment_method' => $r['payment_method'], 'payment_status' => $r['payment_status'],
-        ], $r['shipping_status'], $isAdmin);
+        $payment = $r['payment_method'] === null ? null : [
+            'payment_method' => $r['payment_method'], 'payment_status' => $r['payment_status'], 'amount' => $r['payment_amount'],
+        ];
+        $committed = (int)$r['refund_committed'];
+        $r['next'] = shipment_next_for_order($r, $payment, $r['shipping_status'], $isAdmin, $committed);
+        $r['ship_blocked'] = shipment_refund_blocked_reason($r, $payment, $r['shipping_status'], $committed);
+        unset($r['payment_amount'], $r['refund_committed']);
         return $r;
     }, $rows);
     $counts = [];
@@ -315,12 +389,12 @@ function recon_conditions(): array {
         'payos_reconcile' => ["EXISTS (SELECT 1 FROM QR_Payments q WHERE q.payment_id=p.payment_id AND q.provider='PAYOS') AND
             ((p.payment_status='PENDING' AND o.order_status NOT IN ('CANCELLED','RETURNED') AND p.failure_reason LIKE 'PayOS cần đối soát:%')
              OR p.failure_reason LIKE 'PayOS cần đối soát giao dịch:%')", 'o.created_at ASC,p.payment_id ASC'],
-        'cod_uncollected' => ["o.order_status='DELIVERED' AND p.payment_method='COD' AND p.payment_status<>'SUCCESS'", 'o.delivered_at ASC'],
+        'cod_uncollected' => ["o.order_status='DELIVERED' AND p.payment_method='COD' AND p.payment_status<>'SUCCESS' AND NOT " . COD_NO_COLLECTION_SQL, 'o.delivered_at ASC'],
         'cod_failed_active' => ["o.order_status IN ('PENDING','PROCESSING','SHIPPING') AND p.payment_method='COD' AND p.payment_status='FAILED'", 'o.created_at ASC'],
         'bank_waiting' => ["p.payment_method<>'COD' AND p.payment_status IN ('PENDING','FAILED') AND o.order_status NOT IN ('CANCELLED','RETURNED')", 'o.created_at ASC'],
-        'amount_mismatch' => ["p.payment_status IN ('SUCCESS','PENDING') AND p.amount<>o.final_amount", 'o.order_id DESC'],
+        'amount_mismatch' => ["(p.payment_status IN ('SUCCESS','PENDING') OR (p.payment_method='COD' AND o.order_status NOT IN ('CANCELLED','RETURNED'))) AND p.amount<>o.final_amount", 'o.order_id DESC'],
         'need_refund' => ["o.order_status IN ('CANCELLED','RETURNED') AND p.payment_status='SUCCESS' AND p.amount>$refundCommitted", 'o.order_id DESC'],
-        'cancelled_pending' => ["o.order_status IN ('CANCELLED','RETURNED') AND p.payment_status='PENDING'", 'o.order_id DESC'],
+        'cancelled_pending' => ["o.order_status IN ('CANCELLED','RETURNED') AND p.payment_status='PENDING' AND NOT " . COD_NO_COLLECTION_SQL, 'o.order_id DESC'],
     ];
 }
 function recon_counts(): array {
@@ -345,7 +419,7 @@ function a_reconcile(): array {
     [$from, $to, $s, $e] = report_date_range();
     $coll = query("SELECT payment_method,COUNT(*) AS n,COALESCE(SUM(amount),0) AS amt FROM Payments WHERE payment_status='SUCCESS' AND paid_at>=? AND paid_at<? GROUP BY payment_method", [$s, $e])->fetchAll();
     $ref = one("SELECT COUNT(*) AS n,COALESCE(SUM(amount),0) AS amt FROM Refunds WHERE status='SUCCESS' AND refunded_at>=? AND refunded_at<?", [$s, $e]);
-    $due = one("SELECT COUNT(*) AS n,COALESCE(SUM(o.final_amount),0) AS amt FROM Orders o WHERE o.order_status NOT IN ('CANCELLED','RETURNED') AND NOT EXISTS (SELECT 1 FROM Payments p WHERE p.order_id=o.order_id AND p.payment_status='SUCCESS')");
+    $due = one("SELECT COUNT(*) AS n,COALESCE(SUM(o.final_amount),0) AS amt FROM Orders o WHERE o.order_status NOT IN ('CANCELLED','RETURNED') AND NOT EXISTS (SELECT 1 FROM Payments p WHERE p.order_id=o.order_id AND (p.payment_status='SUCCESS' OR (p.payment_id=" . eff_payment_sql('o') . " AND " . COD_NO_COLLECTION_SQL . ")))");
     $collected = 0; $methods = [];
     foreach ($coll as $c) { $collected += (int)$c['amt']; $methods[] = ['method' => $c['payment_method'], 'count' => (int)$c['n'], 'amount' => (int)$c['amt']]; }
     $checks = [];
@@ -448,7 +522,7 @@ function a_export(array $admin): void {
 
 // ── Danh sách yêu cầu hoàn hàng đang chờ duyệt ────────────────────────────
 function a_returns(): array {
-    $rows = query("SELECT r.return_id,r.reason,r.status,r.created_at,o.order_id,o.order_code,o.final_amount,o.recipient_name,o.recipient_phone,u.full_name AS user_name,u.email,p.payment_method,p.payment_status
+    $rows = query("SELECT r.return_id,r.reason,r.status,r.created_at,o.order_id,o.order_code,o.final_amount,o.recipient_name,o.recipient_phone,u.full_name AS user_name,u.email,p.payment_method,p.payment_status," . COD_COLLECTION_STATUS_SQL . "
         FROM Returns r
         JOIN Orders o ON o.order_id=r.order_id
         JOIN Users u ON u.user_id=o.user_id
@@ -456,7 +530,6 @@ function a_returns(): array {
         WHERE r.status IN ('REQUESTED','RECEIVED')
         ORDER BY r.return_id")->fetchAll();
     return ['rows' => array_map(function ($r) {
-        $r['cod_status'] = cod_collection_status($r);
         return cast($r, ['return_id', 'order_id', 'final_amount'], [], ['created_at']);
     }, $rows)];
 }

@@ -201,8 +201,9 @@ try {
             '07_inventory_requests.sql',
             '08_review_schema.sql',
             '09_inventory_count_version.sql',
+            '10_refund_retry_source.sql',
         ],
-        'migrate_discover finds numbered upgrade SQL files 03..09'
+        'migrate_discover finds numbered upgrade SQL files 03..10'
     );
 
     // So sánh cài mới với nâng cấp DB có dữ liệu nhưng chưa có bảng yêu cầu C09.
@@ -220,6 +221,16 @@ try {
     query('ALTER TABLE QR_Payments DROP INDEX idx_qr_provider_expiry');
     query('ALTER TABLE Orders DROP COLUMN checkout_request_fingerprint');
 
+    // Nâng cấp từ schema 09 không có nguồn khoản hoàn thử lại.
+    $retryColumn = one("SELECT COLUMN_TYPE,IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='Refunds' AND COLUMN_NAME='retry_of_refund_id'");
+    $retryFk = one("SELECT COLUMN_NAME,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='Refunds' AND CONSTRAINT_NAME='fk_refund_retry'");
+    check(($retryColumn['IS_NULLABLE'] ?? '') === 'YES' && ($retryFk['REFERENCED_COLUMN_NAME'] ?? '') === 'refund_id',
+        'fresh installer defines nullable refund retry source FK');
+    query('ALTER TABLE Refunds DROP FOREIGN KEY fk_refund_retry');
+    query('ALTER TABLE Refunds DROP COLUMN retry_of_refund_id');
+
     // First run applies all discovered migrations
     $run1 = migrate_run(['mode' => 'apply']);
     check($run1['applied'] === $expectedVersions, 'first migrate_run applies all discovered migrations');
@@ -235,6 +246,12 @@ try {
         WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='Orders' AND COLUMN_NAME='checkout_request_fingerprint'");
     check(($fingerprint['IS_NULLABLE'] ?? '') === 'YES'
         && (int)($fingerprint['CHARACTER_MAXIMUM_LENGTH'] ?? 0) === 64, 'migration 08 adds nullable checkout replay fingerprint');
+
+    check(one("SELECT COLUMN_TYPE,IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='Refunds' AND COLUMN_NAME='retry_of_refund_id'") === $retryColumn
+        && one("SELECT COLUMN_NAME,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='Refunds' AND CONSTRAINT_NAME='fk_refund_retry'") === $retryFk,
+        'migration 10 matches fresh-install refund retry provenance');
 
     $recordedRows = query('SELECT version, checksum FROM schema_migrations ORDER BY version ASC')->fetchAll();
     check(array_column($recordedRows, 'version') === $expectedVersions, 'schema_migrations recorded all versions');

@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../core/image-url.php';
+require_once __DIR__ . '/../core/cod-status.php';
 require_once __DIR__ . '/../core/order-cancellation.php';
 // Danh sách đơn, theo dõi đơn, lý do trả hàng và thao tác đơn của khách.
 
@@ -33,7 +34,7 @@ function order_list(array $u): array {
     // Tách các quan hệ một-nhiều: không nhân dòng hàng khi một đơn có nhiều lần hoàn.
     $userId = $u['user_id'];
     $rows = query("SELECT o.*, p.payment_method, p.payment_status, p.request_key, p.amount AS payment_amount,
-            s.delivered_at AS shipment_delivered_at, r.status AS return_status, r.reason, r.admin_note
+            s.delivered_at AS shipment_delivered_at, r.return_id AS latest_return_id, r.status AS return_status, r.reason, r.admin_note
         FROM Orders o
         LEFT JOIN Shipments s ON s.order_id = o.order_id
         LEFT JOIN (
@@ -63,21 +64,28 @@ function order_list(array $u): array {
         JOIN Products p ON p.product_id = v.product_id
         WHERE o.user_id = ? ORDER BY oi.order_id, oi.order_item_id",
         [$userId])->fetchAll(PDO::FETCH_GROUP | PDO::FETCH_ASSOC);
-    $refunds = query("SELECT f.order_id,
+    // Tách khoản hoàn trực tiếp trên đơn và khoản thuộc hồ sơ trả hàng.
+    // Vẫn truy vấn theo lô (không thêm SELECT theo từng đơn hoặc hồ sơ).
+    $refundRows = query("SELECT f.order_id,f.return_id,
             SUM(CASE WHEN f.status='SUCCESS' THEN f.amount ELSE 0 END) AS done,
             SUM(CASE WHEN f.status='PENDING' THEN f.amount ELSE 0 END) AS pending
         FROM Orders o JOIN Refunds f ON f.order_id = o.order_id
-        WHERE o.user_id = ? GROUP BY f.order_id",
-        [$userId])->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
+        WHERE o.user_id = ? GROUP BY f.order_id,f.return_id",
+        [$userId])->fetchAll();
+    $refunds = []; $refundsByReturn = [];
+    foreach ($refundRows as $r) {
+        $oid = $r['order_id'];
+        $refunds[$oid]['done'] = ($refunds[$oid]['done'] ?? 0) + (int)$r['done'];
+        $refunds[$oid]['pending'] = ($refunds[$oid]['pending'] ?? 0) + (int)$r['pending'];
+        if ($r['return_id'] !== null) $refundsByReturn[$oid][$r['return_id']] = $r;
+    }
 
     $out=[]; $statuses=['PENDING'=>0,'PROCESSING'=>1,'SHIPPING'=>2,'DELIVERED'=>3,'CANCELLED'=>0,'RETURNED'=>3];
     foreach($rows as $o) {
-        $codStatus=null;
-        if($o['payment_method']==='COD') {
-            if($o['payment_status']==='SUCCESS') $codStatus='COLLECTED';
-            elseif(in_array($o['payment_status'],['FAILED','CANCELLED'],true)) $codStatus='NOT_COLLECTED';
-            else $codStatus='PENDING_RECONCILIATION';
-        }
+        $codStatus = cod_collection_status([
+            'payment_method' => $o['payment_method'], 'payment_status' => $o['payment_status'],
+            'amount' => $o['payment_amount'],
+        ], $o);
         $orderId = $o['order_id'];
         $paidAmount = $o['payment_status'] === 'SUCCESS' ? (int)$o['payment_amount'] : 0;
         $refunded = (int)($refunds[$orderId]['done'] ?? 0);
@@ -91,15 +99,34 @@ function order_list(array $u): array {
         ];
         $ret = $o['return_status'] === null ? null : [
             'status'=>$o['return_status'], 'reason'=>$o['reason'], 'note'=>$o['admin_note'],
-            'refund'=>$refunded,
-            'refundPending'=>$pendingRefund, 'codStatus'=>$codStatus,
+            'refund'=>(int)($refundsByReturn[$orderId][$o['latest_return_id']]['done'] ?? 0),
+            'refundPending'=>(int)($refundsByReturn[$orderId][$o['latest_return_id']]['pending'] ?? 0), 'codStatus'=>$codStatus,
         ];
         $deliveredAt = $o['delivered_at'] ?: $o['shipment_delivered_at'];
-        $returnEligible=$o['order_status']==='DELIVERED' && $deliveredAt!==null && strtotime($deliveredAt.' UTC')+7*86400>=time();
+        $withinReturnWindow = return_within_window($o['order_status'], $deliveredAt);
+        $returnEligible = $withinReturnWindow && $o['payment_method'] !== null
+            && return_existing_request_error($o['return_status']) === null;
         $items = $itemsByOrder[$orderId] ?? [];
-        $out[]=['id'=>$o['order_code'],'user'=>(int)$o['user_id'],'date'=>str_replace(' ','T',$o['created_at']).'Z','deliveredAt'=>$deliveredAt?str_replace(' ','T',$deliveredAt).'Z':null,'returnEligible'=>$returnEligible,'status'=>$statuses[$o['order_status']],'statusCode'=>$o['order_status'],'cancelled'=>$o['order_status']==='CANCELLED','paid'=>$o['payment_status']==='SUCCESS','payment'=>preg_match('/^(vietqr|payos)-/',$o['request_key']??'')?'vietqr':(['COD'=>'cod','BANK_TRANSFER'=>'bank','VN_PAY'=>'vnpay'][$o['payment_method']]??'bank'),'paymentStatus'=>$o['payment_status'],'codStatus'=>$codStatus,'name'=>$o['recipient_name'],'phone'=>$o['recipient_phone'],'address'=>$o['shipping_address'],'note'=>$o['customer_note'],'coupon'=>$o['coupon_code_snapshot']??'','sub'=>(int)$o['total_amount'],'discount'=>(int)$o['discount_amount'],'shipping'=>(int)$o['shipping_fee'],'total'=>(int)$o['final_amount'],'return'=>$ret,'refundSummary'=>$refundSummary,'items'=>array_map(fn($i)=>['orderItemId'=>(int)$i['order_item_id'],'id'=>$i['slug'],'name'=>$i['product_name_snapshot'],'size'=>$i['size_snapshot'].($i['color_snapshot']==='DEFAULT'?'':' / '.$i['color_snapshot']),'qty'=>(int)$i['quantity'],'price'=>(int)$i['unit_price'],'image'=>product_image_url_or_placeholder($i['image'])],$items)];
+        $out[]=['id'=>$o['order_code'],'user'=>(int)$o['user_id'],'date'=>str_replace(' ','T',$o['created_at']).'Z','deliveredAt'=>$deliveredAt?str_replace(' ','T',$deliveredAt).'Z':null,'returnEligible'=>$returnEligible,'withinReturnWindow'=>$withinReturnWindow,'status'=>$statuses[$o['order_status']],'statusCode'=>$o['order_status'],'cancelled'=>$o['order_status']==='CANCELLED','paid'=>$o['payment_status']==='SUCCESS','payment'=>preg_match('/^(vietqr|payos)-/',$o['request_key']??'')?'vietqr':(['COD'=>'cod','BANK_TRANSFER'=>'bank','VN_PAY'=>'vnpay'][$o['payment_method']]??'bank'),'paymentStatus'=>$o['payment_status'],'codStatus'=>$codStatus,'name'=>$o['recipient_name'],'phone'=>$o['recipient_phone'],'address'=>$o['shipping_address'],'note'=>$o['customer_note'],'coupon'=>$o['coupon_code_snapshot']??'','sub'=>(int)$o['total_amount'],'discount'=>(int)$o['discount_amount'],'shipping'=>(int)$o['shipping_fee'],'total'=>(int)$o['final_amount'],'return'=>$ret,'refundSummary'=>$refundSummary,'items'=>array_map(fn($i)=>['orderItemId'=>(int)$i['order_item_id'],'id'=>$i['slug'],'name'=>$i['product_name_snapshot'],'size'=>$i['size_snapshot'].($i['color_snapshot']==='DEFAULT'?'':' / '.$i['color_snapshot']),'qty'=>(int)$i['quantity'],'price'=>(int)$i['unit_price'],'image'=>product_image_url_or_placeholder($i['image'])],$items)];
     }
     return $out;
+}
+
+// Cờ lịch sử và API gửi yêu cầu dùng cùng quy tắc thời hạn và hồ sơ trước đó.
+function return_within_window(string $status, ?string $deliveredAt): bool {
+    if ($status !== 'DELIVERED' || !$deliveredAt) return false;
+    $at = strtotime($deliveredAt . ' UTC');
+    return $at !== false && $at + 7 * 86400 >= time();
+}
+
+function return_existing_request_error(?string $status): ?array {
+    if (in_array($status, ['REQUESTED', 'APPROVED', 'RECEIVED'], true)) {
+        return ['Đơn này đang có yêu cầu hoàn hàng chưa hoàn tất.', 422, null];
+    }
+    if ($status === 'REJECTED') {
+        return ['Yêu cầu hoàn hàng của đơn này đã bị từ chối. Vui lòng liên hệ cửa hàng nếu cần kiểm tra lại.', 409, 'RETURN_REQUEST_REJECTED'];
+    }
+    return null;
 }
 
 function return_reasons(): array {
@@ -144,14 +171,17 @@ function change_order(array $d,array $u): void {
             if($status!=='DELIVERED') fail('Chỉ gửi yêu cầu hoàn hàng cho đơn đã giao.');
             $deliveredAt=$o['delivered_at']?:(one('SELECT delivered_at FROM Shipments WHERE order_id=?',[$o['order_id']])['delivered_at']??null);
             if(!$deliveredAt) fail('Đơn hàng chưa có ngày giao để kiểm tra thời hạn đổi trả. Vui lòng liên hệ cửa hàng để kiểm tra và hỗ trợ.');
-            if(strtotime($deliveredAt.' UTC')+7*86400<time()) fail('Đã quá thời hạn 7 ngày đổi trả kể từ khi giao hàng.');
+            if(!return_within_window($status,$deliveredAt)) fail('Đã quá thời hạn 7 ngày đổi trả kể từ khi giao hàng.');
             $reasons=return_reasons(); $rc=$d['reasonCode']??''; if(!is_string($rc)||!isset($reasons[$rc])) fail('Hãy chọn lý do hoàn hàng.');
             $rn=$d['reasonNote']??'';
             if (!is_string($rn)) fail('Ghi chú không hợp lệ.');
             $rn=mb_substr(trim($rn),0,300);
             $prior=one("SELECT status FROM Returns WHERE order_id=? ORDER BY return_id DESC LIMIT 1 FOR UPDATE",[$o['order_id']]);
-            if (in_array($prior['status']??'', ['REQUESTED','APPROVED','RECEIVED'], true)) fail('Đơn này đang có yêu cầu hoàn hàng chưa hoàn tất.');
-            if (($prior['status']??'') === 'REJECTED') fail('Yêu cầu hoàn hàng của đơn này đã bị từ chối. Vui lòng liên hệ cửa hàng nếu cần kiểm tra lại.',409,'RETURN_REQUEST_REJECTED');
+            $error = return_existing_request_error($prior['status'] ?? null);
+            if ($error !== null) {
+                if ($error[2] === null) fail($error[0], $error[1]);
+                fail($error[0], $error[1], $error[2]);
+            }
             query('INSERT INTO Returns (order_id,reason) VALUES (?,?)',[$o['order_id'],'['.$rc.'] '.$reasons[$rc].($rn!==''?' — '.$rn:'')]);
             $rid=(int)db()->lastInsertId();
             $items=query('SELECT * FROM Order_Items WHERE order_id=?',[$o['order_id']])->fetchAll();

@@ -201,6 +201,19 @@ try {
         $id = 9820 + $i;
         check(str_contains($report, "#$id review") && state($id) === $pending, "Giữ nguyên và đối soát: $case");
     }
+    // An expired signed lookup observed possible receipt, but the transaction
+    // list lacked proof. Preserve the ambiguity and never infer safe closure
+    // solely from a subsequent contradictory zero-paid snapshot.
+    $ambiguousId = 9821; // 'partial' review fixture above
+    check(payos_has_transfer_issue(one('SELECT * FROM Payments WHERE payment_id=?', [$ambiguousId]))
+        && state($ambiguousId) === $pending, 'Hết hạn có dữ liệu báo thu một phần chưa đủ bằng chứng: giữ cờ giao dịch, chưa ghi doanh thu');
+    $scenarios[$ambiguousId] = 'EXPIRED';
+    query('UPDATE Payments SET updated_at=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 16 MINUTE) WHERE payment_id=?', [$ambiguousId]);
+    $report = run_cli(['--apply']);
+    check(str_contains($report, "#$ambiguousId review") && state($ambiguousId) === $pending
+        && payos_has_transfer_issue(one('SELECT * FROM Payments WHERE payment_id=?', [$ambiguousId])),
+        'Dữ liệu 0đ mâu thuẫn sau đó không tự hủy đơn đang cần đối soát giao dịch');
+
     race(9840, 'expire');
     race(9841, 'admin');
 } finally {

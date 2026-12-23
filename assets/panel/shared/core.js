@@ -108,7 +108,9 @@ export const TARGET_LABEL = { UNISEX: 'Unisex', MEN: 'Nam', WOMEN: 'Nữ', KIDS:
 export const ROLE_LABEL = { CUSTOMER: 'Khách hàng', STAFF: 'Nhân viên', ADMIN: 'Quản trị viên' };
 export const badge = (tone, text) => html`<span class="badge ${tone}">${text}</span>`;
 export const orderBadge = s => badge(ORDER_TONE[s] ?? '', ORDER_LABEL[s] ?? s);
-export const payBadge = s => s ? badge(PAY_TONE[s] ?? '', PAY_LABEL[s] ?? s) : html`<span class="faint">—</span>`;
+export const payBadge = (s, codStatus) => codStatus === 'NOT_REQUIRED'
+  ? badge('ok', 'Không cần thu tiền')
+  : s ? badge(PAY_TONE[s] ?? '', PAY_LABEL[s] ?? s) : html`<span class="faint">—</span>`;
 export const shipBadge = s => s ? badge(SHIP_TONE[s] ?? '', SHIP_LABEL[s] ?? s) : html`<span class="faint">Chưa có vận đơn</span>`;
 export const refundBadge = s => badge(REFUND_TONE[s] ?? '', REFUND_LABEL[s] ?? s);
 export const productBadge = s => badge(PRODUCT_TONE[s] ?? '', PRODUCT_STATUS[s] ?? s);

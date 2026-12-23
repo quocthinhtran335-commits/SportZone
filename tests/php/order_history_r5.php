@@ -89,13 +89,17 @@ try {
         (9001,9001,'r5-two','CASH',20000,'Thử','SUCCESS',UTC_TIMESTAMP()),
         (9001,9001,'r5-wait','CASH',40000,'Thử','PENDING',NULL),
         (9001,9001,'r5-fail','CASH',50000,'Thử','FAILED',NULL)");
+    // Khoản hoàn riêng của đơn vẫn tính vào tổng, nhưng không được gán vào hồ sơ trả hàng.
+    $latestReturn = one("SELECT MAX(return_id) rid FROM Returns WHERE order_id=9001")['rid'];
+    query("UPDATE Refunds SET return_id=? WHERE request_key IN ('r5-one','r5-wait')",[$latestReturn]);
     $orders = state()['orders'];
     [$a, $b] = $orders;
     check(count($orders) === 500 && $a['paid'] && $a['payment'] === 'cod'
-        && $a['return'] === ['status'=>'REQUESTED','reason'=>'Mới','note'=>'Kiểm thử','refund'=>30000,
-                            'refundPending'=>40000,'codStatus'=>'COLLECTED'] && $b['return'] === null,
-        'Giữ lần thu thành công, yêu cầu trả mới nhất và tổng hoàn không bị nhân đôi');
-    check($a['returnEligible'] && !$b['returnEligible'] && $a['deliveredAt'] !== null,
+        && $a['return'] === ['status'=>'REQUESTED','reason'=>'Mới','note'=>'Kiểm thử','refund'=>10000,
+                            'refundPending'=>40000,'codStatus'=>'COLLECTED'] && $b['return'] === null
+        && $a['refundSummary'] === ['paidAmount'=>1000000,'refunded'=>30000,'pending'=>40000,'remaining'=>0],
+        'Giữ lần thu thành công, yêu cầu trả mới nhất, tách hoàn theo hồ sơ và tổng hoàn theo đơn');
+    check($a['withinReturnWindow'] && !$a['returnEligible'] && !$b['withinReturnWindow'] && !$b['returnEligible'] && $a['deliveredAt'] !== null,
         'Ưu tiên ngày giao trên đơn, dùng ngày vận đơn nếu thiếu');
     check($a['statusCode'] === 'DELIVERED' && array_column($a['items'],'size') === ['42','43 / Đỏ']
         && $a['items'][0]['id'] === 'r5-shoe' && $a['items'][0]['name'] === 'Giày cũ'

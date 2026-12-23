@@ -133,6 +133,8 @@ try {
                 'id' => $linkId1,
                 'orderCode' => (int)$qr1['provider_order_code'],
                 'amount' => 125000,
+                'amountPaid' => 0,
+                'amountRemaining' => 125000,
                 'currency' => 'VND',
                 'status' => 'PENDING',
                 'bin' => 'TESTBANK',
@@ -431,6 +433,138 @@ try {
         'partial lookup stores only verified identity for subsequent authentic webhooks');
     check(payos_webhook(make_webhook(1007, 170000, 'TEST-LOOKUP-MATCH-7')) === 'paid',
         'later matching signed webhook remains usable after partial lookup review');
+
+    // Signed 231 lookups with missing/contradictory receipt evidence must not
+    // offer another full payment. A signed aggregate alone is not proof of revenue.
+    $inconsistentCases = [
+        'partial-no-transactions' => ['amountPaid'=>150000, 'amountRemaining'=>20000],
+        'partial-no-description' => ['amountPaid'=>150000, 'amountRemaining'=>20000, 'transactionAmount'=>150000, 'omitDescription'=>true],
+        'full-still-pending' => ['amountPaid'=>170000, 'amountRemaining'=>0, 'transactionAmount'=>170000],
+        'remaining-conflicts' => ['amountPaid'=>0, 'amountRemaining'=>20000],
+        'incomplete-transactions' => ['amountPaid'=>0, 'amountRemaining'=>170000, 'transactions'=>[['amount'=>150000]]],
+        'paid-no-transactions' => ['amountPaid'=>170000, 'amountRemaining'=>0, 'status'=>'PAID'],
+    ];
+    $id = 1008;
+    foreach ($inconsistentCases as $case => $shape) {
+        $code = 'SZ-LOOKUP-' . strtoupper($case);
+        $q = create_payos_order($id, $code, 102, 170000);
+        $link = 'test-ambiguous-lookup-' . $id;
+        $clean = [
+            'id'=>$link, 'orderCode'=>(int)$q['provider_order_code'], 'amount'=>170000,
+            'amountPaid'=>0, 'amountRemaining'=>170000, 'status'=>'PENDING',
+            'currency'=>'VND', 'bin'=>$q['bank_id'], 'accountNumber'=>$q['account_no'],
+            'description'=>$q['description'], 'qrCode'=>$validQrPayload, 'transactions'=>[],
+        ];
+        $observed = array_replace($clean, array_diff_key($shape, ['transactionAmount'=>true, 'omitDescription'=>true]));
+        $tx = ['accountNumber'=>$q['account_no'], 'amount'=>170000, 'reference'=>'FIXTURE-LOOKUP-' . $id,
+            'transactionDateTime'=>'2026-11-26 11:00:00', 'description'=>'Thanh toan ' . $q['description']];
+        if (isset($shape['transactionAmount'])) {
+            $observed['transactions'] = [array_replace($tx, ['amount'=>$shape['transactionAmount']])];
+            if (!empty($shape['omitDescription'])) unset($observed['transactions'][0]['description']);
+        }
+        $lookupResponse = make_lookup($observed);
+        $GLOBALS['payos_http_transport'] = function (string $method, string $path) use (&$lookupResponse, $q): array {
+            if ($method === 'POST' && $path === '/v2/payment-requests') return ['code'=>'231'];
+            if ($method !== 'GET' || $path !== '/v2/payment-requests/' . (int)$q['provider_order_code'] || db()->inTransaction()) {
+                throw new LogicException('Unexpected provider lookup');
+            }
+            return $lookupResponse;
+        };
+        $view = qr_payment(['id'=>$code], $customer, true);
+        check($view['status'] === 'PENDING' && $view['reviewRequired'] === true
+            && $view['checkoutUrl'] === null && $view['qrPayload'] === null && $view['imageUrl'] === null
+            && $view['bankName'] === null && $view['accountNo'] === null && $view['accountName'] === null && $view['description'] === null,
+            "$case: signalled receipt ambiguity hides all payment instructions");
+        $p = one('SELECT * FROM Payments WHERE payment_id=?', [$id]);
+        $stored = one('SELECT * FROM QR_Payments WHERE payment_id=?', [$id]);
+        check($stored['payment_link_id'] === $link && $stored['qr_payload'] === null && $stored['checkout_url'] === null
+            && $p['payment_status'] === 'PENDING' && $p['paid_at'] === null && $p['transaction_id'] === null
+            && payos_has_transfer_issue($p) && !one('SELECT 1 FROM Refunds WHERE order_id=?', [$id]),
+            "$case: retains authenticated identity, records no revenue or refund");
+        check(in_array($code, array_column(a_reconcile()['checks']['payos_reconcile'], 'order_code'), true)
+            && order_detail($code, $admin)['payments'][0]['can_payos_reconcile'],
+            "$case: visible for admin reconciliation");
+        $priorTransport = $GLOBALS['payos_http_transport'];
+        $GLOBALS['payos_http_transport'] = fn()=>throw new LogicException('Flagged checkout must not start another provider request');
+        foreach ([false,true] as $prepareAgain) {
+            $again = qr_payment(['id'=>$code], $customer, $prepareAgain);
+            check($again['reviewRequired'] && $again['status'] === 'PENDING' && $again['qrPayload'] === null && $again['checkoutUrl'] === null,
+                "$case: repeated " . ($prepareAgain ? 'prepare' : 'poll') . " stays blocked");
+        }
+        $GLOBALS['payos_http_transport'] = $priorTransport;
+        rejected(fn()=>a_payos_reconcile(['paymentId'=>$id], $admin), 409, 'PAYOS_NEEDS_RECONCILIATION', "$case: identical signed recheck remains in review");
+        check((int)one("SELECT COUNT(*) n FROM Order_Tracking WHERE order_id=? AND note LIKE 'PayOS cần đối soát giao dịch:%'", [$id])['n'] === 1,
+            "$case: identical receipt observation is logged only once");
+        $lookupResponse = make_lookup($clean);
+        rejected(fn()=>a_payos_reconcile(['paymentId'=>$id], $admin), 409, 'PAYOS_NEEDS_RECONCILIATION', "$case: a later clean PENDING snapshot cannot erase observed receipt uncertainty");
+        check(qr_payment(['id'=>$code], $customer)['reviewRequired'] === true, "$case: review remains sticky");
+        if ($case === 'partial-no-transactions') {
+            // Authoritative full PAID evidence may subsequently arrive by lookup.
+            $lookupResponse = make_lookup(array_replace($clean, [
+                'status'=>'PAID', 'amountPaid'=>170000, 'amountRemaining'=>0, 'transactions'=>[$tx],
+            ]));
+            check(a_payos_reconcile(['paymentId'=>$id], $admin)['payments'][0]['payment_status'] === 'SUCCESS',
+                "$case: verified PAID lookup can settle the pending order");
+            check(payos_webhook(make_webhook($id, 170000, $tx['reference'], $tx['transactionDateTime'])) === 'duplicate',
+                "$case: late matching webhook after lookup has no duplicate revenue");
+        } elseif ($case === 'full-still-pending') {
+            // A local cancellation still retains the verified identity; a truly
+            // paid webhook may arrive afterwards but creates just one refund.
+            $GLOBALS['payos_http_transport'] = function (string $method, string $path) use ($link): array {
+                if ($method === 'POST' && $path === '/v2/payment-requests/' . $link . '/cancel') return ['code'=>'00'];
+                throw new LogicException('Unexpected provider request');
+            };
+            a_order_cancel(['code'=>$code,'reason'=>'Fixture cancellation'], $admin);
+            $hook = make_webhook($id, 170000, 'LATE-MATCH-' . $id);
+            check(payos_webhook($hook) === 'paid' && payos_webhook($hook) === 'duplicate'
+                && (int)one("SELECT COUNT(*) n FROM Refunds WHERE order_id=? AND status='PENDING'", [$id])['n'] === 1,
+                "$case: valid late webhook after cancel creates one refund only");
+        } else {
+            $hook = make_webhook($id, 170000, 'LATE-MATCH-' . $id);
+            check(payos_webhook($hook) === 'paid' && payos_webhook($hook) === 'duplicate',
+                "$case: verified full webhook settles once");
+        }
+        ++$id;
+    }
+
+    // Untrusted/malformed technical observations cannot lock a different order
+    // permanently or attach an invalid identity. Recovery stays safely retryable.
+    throttle_clear('qr-prepare-user', '102');
+    throttle_clear('qr-prepare-ip', client_ip());
+    foreach (['bad-signature','wrong-account','missing-aggregates','unknown-status'] as $case) {
+        $code = 'SZ-LOOKUP-' . strtoupper($case);
+        $q = create_payos_order($id, $code, 102, 170000);
+        $clean = [
+            'id'=>'test-clean-lookup-' . $id, 'orderCode'=>(int)$q['provider_order_code'], 'amount'=>170000,
+            'amountPaid'=>0, 'amountRemaining'=>170000, 'status'=>'PENDING',
+            'currency'=>'VND', 'bin'=>$q['bank_id'], 'accountNumber'=>$q['account_no'],
+            'description'=>$q['description'], 'qrCode'=>$validQrPayload, 'transactions'=>[],
+        ];
+        $observed = $clean;
+        if ($case === 'missing-aggregates') unset($observed['amountPaid'], $observed['amountRemaining']);
+        elseif ($case === 'unknown-status') $observed['status'] = 'UNKNOWN';
+        else {
+            $observed['amountPaid'] = 150000;
+            $observed['amountRemaining'] = 20000;
+            if ($case === 'wrong-account') $observed['accountNumber'] = 'OTHER-FIXTURE';
+        }
+        $lookupResponse = make_lookup($observed);
+        if ($case === 'bad-signature') $lookupResponse['signature'] = '';
+        $GLOBALS['payos_http_transport'] = function (string $method, string $path) use (&$lookupResponse, $q): array {
+            if ($method === 'POST' && $path === '/v2/payment-requests') return ['code'=>'231'];
+            if ($method !== 'GET' || $path !== '/v2/payment-requests/' . (int)$q['provider_order_code']) throw new LogicException('Unexpected provider request');
+            return $lookupResponse;
+        };
+        rejected(fn()=>qr_payment(['id'=>$code], $customer, true), 409, 'PAYOS_NEEDS_RECONCILIATION', "$case: incomplete or unauthenticated recovery is a technical review, not proof of funds");
+        check(!payos_has_transfer_issue(one('SELECT * FROM Payments WHERE payment_id=?', [$id]))
+            && one('SELECT payment_link_id FROM QR_Payments WHERE payment_id=?', [$id])['payment_link_id'] === null,
+            "$case: no unverified receipt flag or link is stored");
+        $lookupResponse = make_lookup($clean);
+        $res = qr_payment(['id'=>$code], $customer, true);
+        check(!$res['reviewRequired'] && $res['status'] === 'PENDING' && $res['checkoutUrl'] !== null && $res['qrPayload'] === $validQrPayload,
+            "$case: a complete signed 0-paid/remaining-total snapshot can recover the unpaid link");
+        ++$id;
+    }
 
     unset($GLOBALS['payos_http_transport']);
 

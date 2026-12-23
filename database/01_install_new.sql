@@ -392,6 +392,7 @@ CREATE TABLE `Refunds` (
     `payment_id` BIGINT NOT NULL,
     `order_id` BIGINT NOT NULL,
     `return_id` BIGINT,
+    `retry_of_refund_id` BIGINT,
     `request_key` VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
     `provider_refund_id` VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin,
     `refund_method` ENUM('ORIGINAL_PAYMENT','BANK_TRANSFER','CASH') NOT NULL,
@@ -407,7 +408,8 @@ CREATE TABLE `Refunds` (
     CONSTRAINT `chk_refund_money` CHECK (`amount` > 0),
     CONSTRAINT `chk_refund_time` CHECK (`status` <> 'SUCCESS' OR `refunded_at` IS NOT NULL),
     CONSTRAINT `fk_refund_payment` FOREIGN KEY (`payment_id`,`order_id`) REFERENCES `Payments` (`payment_id`,`order_id`) ON DELETE RESTRICT,
-    CONSTRAINT `fk_refund_return` FOREIGN KEY (`return_id`,`order_id`) REFERENCES `Returns` (`return_id`,`order_id`) ON DELETE RESTRICT
+    CONSTRAINT `fk_refund_return` FOREIGN KEY (`return_id`,`order_id`) REFERENCES `Returns` (`return_id`,`order_id`) ON DELETE RESTRICT,
+    CONSTRAINT `fk_refund_retry` FOREIGN KEY (`retry_of_refund_id`) REFERENCES `Refunds` (`refund_id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB;
 
 CREATE TABLE `Inventory_Movements` (
