@@ -10,8 +10,11 @@ function account_signup(array $d): array {
     if($password!==($d['confirm']??null)) fail('Hai mật khẩu chưa khớp.');
     throttle('signup-ip',client_ip(),20);
     throttle('signup-email',$email,5);
-    auth_signup($email,$password,$name);
-    return ['verifySent'=>true,'email'=>$email];
+    $result = auth_signup($email,$password,$name);
+    return [
+        'verifySent' => (bool)($result['sent'] ?? false),
+        'email' => $email,
+    ];
 }
 
 function account_login(array $d): void {
