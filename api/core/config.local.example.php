@@ -43,6 +43,8 @@ return [
         'from' => 'no-reply@sportzone.local',
         'from_name' => 'SportZone',
         'timeout' => 15,
+        // Bật cùng cron tools/send-mail-queue.php để tránh chênh lệch độ trễ SMTP ở endpoint xác thực.
+        'async' => false,
     ],
     'vnpay' => [
         'enabled' => false,

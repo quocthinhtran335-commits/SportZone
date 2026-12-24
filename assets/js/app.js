@@ -12,7 +12,7 @@ import { reviewForm, contactForm } from './modules/forms.js';
 import { checkout, checkoutForm } from './modules/checkout.js';
 import { initRealtime } from './modules/realtime.js';
 
-// Cầu nối global cho các script thanh toán classic (pages/payment.js, legacy/vnpay-legacy.js) và inline onload="fit(this)".
+// Cầu nối global cho các script thanh toán classic (pages/payment.js, legacy/vnpay-legacy.js).
 Object.assign(window, {
   $, esc, money, icon, title, empty, fit, user, request, mutate, notify, safePaymentUrl,
   params: state.params,
@@ -60,6 +60,9 @@ function render() {
     '<div class="toast hidden" id="toast" role="status"></div>' +
     chatWidget(),
   );
+  document.querySelectorAll('.photo img, .detail-photo img').forEach(img => {
+    if (img.complete && img.naturalWidth) fit(img);
+  });
   document.title = ($('#main h1')?.textContent || 'Trang chủ') + ' | SportZone';
   if ($('#results')) filter();
   if ($('#add-form')) updateVariant();
@@ -73,6 +76,18 @@ function render() {
 }
 
 setRenderHook(render, syncOffers);
+
+document.addEventListener('load', e => {
+  const img = e.target;
+  if (img?.tagName === 'IMG' && img.closest('.photo,.detail-photo')) fit(img);
+}, true);
+document.addEventListener('error', e => {
+  const img = e.target;
+  if (img?.tagName === 'IMG' && !img.dataset.fb) {
+    img.dataset.fb = '1';
+    img.src = '../assets/icons/product-placeholder.svg';
+  }
+}, true);
 
 document.addEventListener('input', e => { if (e.target.id === 'filter-q') filter(); });
 document.addEventListener('change', e => {
@@ -123,7 +138,8 @@ async function start() {
     if (state.page === 'reset-password.html') runResetPassword();
     if (state.data.warning) notify(state.data.warning);
   } catch (err) {
-    document.body.innerHTML = '<main class="wrap" style="padding:50px 20px"><h1>Chưa kết nối được cửa hàng</h1><p>' + esc(err.message) + '</p><p>Bật Apache và MySQL, import database/01_install_new.sql theo hướng dẫn trong README.md rồi kiểm tra api/core/config.php.</p><button class="btn" onclick="location.reload()">Thử lại</button></main>';
+    document.body.innerHTML = '<main class="wrap" style="padding:50px 20px"><h1>Chưa kết nối được cửa hàng</h1><p>' + esc(err.message) + '</p><p>Bật Apache và MySQL, import database/01_install_new.sql theo hướng dẫn trong README.md rồi kiểm tra api/core/config.php.</p><button class="btn" id="boot-retry" type="button">Thử lại</button></main>';
+    document.getElementById('boot-retry')?.addEventListener('click', () => location.reload());
   }
 }
 start();

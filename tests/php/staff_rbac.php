@@ -14,7 +14,7 @@ $schema = preg_replace('/^CREATE DATABASE[^\n]*\n/m', '', $schema);
 $schema = preg_replace('/^USE [^\n]*\n/m', '', $schema);
 db()->exec($schema);
 
-foreach (['lib', 'orders-read', 'orders-actions', 'inventory', 'stats'] as $module) {
+foreach (['lib', 'catalog', 'coupons', 'users', 'orders-read', 'orders-actions', 'inventory', 'stats'] as $module) {
     require __DIR__ . '/../../api/admin/' . $module . '.php';
 }
 $_SESSION = [];
@@ -215,6 +215,17 @@ try {
     rejected(fn() => a_stock_adjust(['variantId' => 9001, 'mode' => 'receipt', 'quantity' => 5, 'key' => 'rbac-staff-stock-01'], $staff), 403, 'STAFF bị chặn a_stock_adjust (403)');
     rejected(fn() => a_pay_confirm(['paymentId' => 9001, 'amount' => 500000], $staff), 403, 'STAFF bị chặn a_pay_confirm (403)');
     rejected(fn() => a_pay_reject(['paymentId' => 9001, 'reason' => 'Từ chối thử'], $staff), 403, 'STAFF bị chặn a_pay_reject (403)');
+    rejected(fn() => a_stats($staff), 403, 'STAFF bị chặn a_stats (403)');
+    rejected(fn() => a_reconcile($staff), 403, 'STAFF bị chặn a_reconcile (403)');
+    rejected(fn() => a_returns($staff), 403, 'STAFF bị chặn a_returns (403)');
+    rejected(fn() => a_export($staff), 403, 'STAFF bị chặn a_export (403)');
+    rejected(fn() => a_audit_logs($staff), 403, 'STAFF bị chặn a_audit_logs (403)');
+    rejected(fn() => a_category_save(['name' => 'Cat', 'slug' => 'cat-rbac-denied'], $staff), 403, 'STAFF bị chặn a_category_save (403)');
+    rejected(fn() => a_product_status(['id' => 9001, 'status' => 'HIDDEN'], $staff), 403, 'STAFF bị chặn a_product_status (403)');
+    rejected(fn() => a_coupon_save(['code' => 'NOSTAFF', 'discountType' => 'FIXED', 'discountValue' => 10000, 'perUserLimit' => 1, 'startsAt' => '2026-01-01T00:00', 'expiryDate' => '2026-12-31T00:00'], $staff), 403, 'STAFF bị chặn a_coupon_save (403)');
+    rejected(fn() => a_user_update(['id' => 9003, 'status' => 'BANNED'], $staff), 403, 'STAFF bị chặn a_user_update (403)');
+    $metaStaff = a_meta($staff);
+    check(isset($metaStaff['categories'], $metaStaff['brands']), 'STAFF được phép gọi a_meta($staff)');
 
     // ── ADMIN được phép thực hiện đầy đủ các thao tác quản trị ──────────────
     $dFailAdmin = order_detail('SZ-RBAC-FAIL', $admin);

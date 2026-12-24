@@ -58,3 +58,30 @@ test('relay applies a peer cap independently of the total and reclaims a slot', 
   assert.equal(runtime.clients.size, 0);
   assert.equal(runtime.server.listening, false);
 });
+
+test('publish endpoint validates tokens in constant time without accepting empty or wrong values', { timeout: 3000 }, async t => {
+  const token = 'fixture-token-0123456789abcdef0123456789abcdef';
+  const runtime = createRealtimeServer({
+    host: '127.0.0.1', port: 0, token, allowedOrigins: [origin],
+  });
+  t.after(() => runtime.shutdown());
+  runtime.server.listen(0, '127.0.0.1');
+  await once(runtime.server, 'listening');
+  const url = 'http://127.0.0.1:' + runtime.server.address().port + '/internal/publish';
+  const payload = JSON.stringify({ type: 'product.image.changed', productId: 1 });
+
+  for (const bad of ['', 'short', 'x'.repeat(token.length)]) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-sportzone-token': bad },
+      body: payload,
+    });
+    assert.equal(res.status, 401);
+  }
+  const ok = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-sportzone-token': token },
+    body: payload,
+  });
+  assert.equal(ok.status, 202);
+});

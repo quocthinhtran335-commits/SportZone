@@ -39,6 +39,8 @@ $config = [
         'from' => getenv('MAIL_FROM') ?: 'no-reply@sportzone.local',
         'from_name' => getenv('MAIL_FROM_NAME') ?: 'SportZone',
         'timeout' => 15,
+        // Bật cùng cron tools/send-mail-queue.php để tránh chênh lệch độ trễ SMTP ở endpoint xác thực.
+        'async' => filter_var(getenv('MAIL_ASYNC') ?: 'false', FILTER_VALIDATE_BOOLEAN),
     ],
     'vnpay' => [
         'enabled' => filter_var(getenv('VNPAY_ENABLED') ?: 'false', FILTER_VALIDATE_BOOLEAN),

@@ -11,7 +11,7 @@ function mail_config(): array {
     $m = $config['mail'] ?? [];
     return $m + [
         'driver' => 'log', 'host' => '', 'port' => 587, 'username' => '', 'password' => '',
-        'encryption' => 'tls', 'from' => 'no-reply@sportzone.local', 'from_name' => 'SportZone', 'timeout' => 15,
+        'encryption' => 'tls', 'from' => 'no-reply@sportzone.local', 'from_name' => 'SportZone', 'timeout' => 15, 'async' => false,
     ];
 }
 
@@ -46,7 +46,19 @@ function mail_build(array $cfg, string $to, string $subject, string $html, strin
     return implode("\r\n", $headers) . "\r\n\r\n" . $body;
 }
 
-function mail_send(string $to, string $subject, string $html, string $text): bool {
+function mail_enqueue(string $to, string $subject, string $html, string $text): int {
+    $to = strtolower(trim($to));
+    if (filter_var($to, FILTER_VALIDATE_EMAIL) === false) {
+        throw new InvalidArgumentException('Địa chỉ email không hợp lệ.');
+    }
+    query(
+        'INSERT INTO Mail_Outbox (recipient_email, subject, html_body, text_body) VALUES (?, ?, ?, ?)',
+        [$to, mb_substr(mail_line($subject), 0, 255, 'UTF-8'), $html, $text]
+    );
+    return (int)db()->lastInsertId();
+}
+
+function mail_deliver_now(string $to, string $subject, string $html, string $text): bool {
     if (filter_var($to, FILTER_VALIDATE_EMAIL) === false) {
         throw new InvalidArgumentException('Địa chỉ email không hợp lệ.');
     }
@@ -64,6 +76,20 @@ function mail_send(string $to, string $subject, string $html, string $text): boo
         error_log('SportZone mail: ' . $e->getMessage());
         return false;
     }
+}
+
+function mail_send(string $to, string $subject, string $html, string $text): bool {
+    $cfg = mail_config();
+    if (!empty($cfg['async'])) {
+        try {
+            mail_enqueue($to, $subject, $html, $text);
+            return true;
+        } catch (Throwable $e) {
+            error_log('SportZone mail queue: ' . $e->getMessage());
+            return false;
+        }
+    }
+    return mail_deliver_now($to, $subject, $html, $text);
 }
 
 function phpmailer_send(array $cfg, string $to, string $subject, string $html, string $text): void {

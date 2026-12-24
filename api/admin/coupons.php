@@ -12,7 +12,8 @@ function coupon_state(array $c, int $used): string {
     return 'ACTIVE';
 }
 
-function a_coupons(): array {
+function a_coupons(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     $rows = query("SELECT c.*,
         (SELECT COUNT(*) FROM Coupon_Usage u WHERE u.coupon_id=c.coupon_id AND u.status IN ('RESERVED','USED')) AS used_count,
         (SELECT COUNT(*) FROM Coupon_Usage u WHERE u.coupon_id=c.coupon_id AND u.status='RESERVED') AS reserved_count,
@@ -30,7 +31,8 @@ function a_coupons(): array {
     return ['rows' => $out];
 }
 
-function a_coupon_usage(): array {
+function a_coupon_usage(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     $id = get_int('id', 0, 0, 2147483647);
     if (!one('SELECT coupon_id FROM Coupons WHERE coupon_id=?', [$id])) fail('Không tìm thấy mã giảm giá.', 404);
     $rows = query('SELECT u.usage_id,u.status,u.created_at,o.order_code,o.order_status,o.discount_amount,us.email,us.full_name
@@ -39,7 +41,8 @@ function a_coupon_usage(): array {
     return ['rows' => array_map(fn($r) => cast($r, ['usage_id', 'discount_amount'], [], ['created_at']), $rows)];
 }
 
-function a_coupon_save(array $d, array $admin = []): array {
+function a_coupon_save(array $d, array $admin): array {
+    require_admin_actor($admin);
     $id = num_opt($d, 'id', 1, 2147483647);
     $code = strtoupper(str_in($d, 'code', 50, 3, 'Mã giảm giá'));
     if (!preg_match('/^[A-Z0-9_-]{3,50}$/', $code)) fail('Mã chỉ gồm chữ không dấu, số, dấu gạch ngang hoặc gạch dưới (3–50 ký tự).');
@@ -65,7 +68,7 @@ function a_coupon_save(array $d, array $admin = []): array {
     if (!$start || !$end) fail('Chọn thời gian bắt đầu và kết thúc.');
     if ($end <= $start) fail('Thời gian kết thúc phải sau thời gian bắt đầu.');
     $active = bool_in($d, 'isActive', true);
-    $actor = $admin ?: ['user_id' => null, 'role' => 'ADMIN'];
+    $actor = $admin;
 
     $newId = tx(function () use ($id, $code, $type, $value, $min, $max, $limit, $per, $start, $end, $active, $actor) {
         if ($id) {
@@ -96,10 +99,11 @@ function a_coupon_save(array $d, array $admin = []): array {
     return ['id' => $newId];
 }
 
-function a_coupon_toggle(array $d, array $admin = []): array {
+function a_coupon_toggle(array $d, array $admin): array {
+    require_admin_actor($admin);
     $id = num_in($d, 'id', 1, 2147483647, 'Mã giảm giá');
     $active = bool_in($d, 'isActive');
-    $actor = $admin ?: ['user_id' => null, 'role' => 'ADMIN'];
+    $actor = $admin;
     tx(function () use ($id, $active, $actor) {
         $cur = one('SELECT coupon_id,code FROM Coupons WHERE coupon_id=? FOR UPDATE', [$id]);
         if (!$cur) fail('Không tìm thấy mã giảm giá.', 404);
@@ -113,9 +117,10 @@ function a_coupon_toggle(array $d, array $admin = []): array {
     return ['id' => $id, 'isActive' => $active];
 }
 
-function a_coupon_delete(array $d, array $admin = []): array {
+function a_coupon_delete(array $d, array $admin): array {
+    require_admin_actor($admin);
     $id = num_in($d, 'id', 1, 2147483647, 'Mã giảm giá');
-    $actor = $admin ?: ['user_id' => null, 'role' => 'ADMIN'];
+    $actor = $admin;
     tx(function () use ($id, $actor) {
         $cur = one('SELECT coupon_id,code FROM Coupons WHERE coupon_id=? FOR UPDATE', [$id]);
         if (!$cur) fail('Không tìm thấy mã giảm giá.', 404);

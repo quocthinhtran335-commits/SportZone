@@ -2,7 +2,8 @@
 // Chức năng 15 — Tài khoản người dùng. Không bao giờ trả password_hash ra ngoài.
 // Khóa tài khoản có hiệu lực ngay: account() trong bootstrap.php hủy phiên của tài khoản không ACTIVE.
 
-function a_users(): array {
+function a_users(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     [$page, $size, $offset] = page_args(20);
     $where = ['1=1']; $args = [];
     if (($q = get_str('q')) !== '') { $where[] = '(u.email LIKE ? OR u.full_name LIKE ? OR u.phone LIKE ?)'; array_push($args, like($q), like($q), like($q)); }
@@ -22,7 +23,8 @@ function a_users(): array {
     return $out;
 }
 
-function a_user(): array {
+function a_user(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     $id = get_int('id', 0, 0, 2147483647);
     $u = one('SELECT user_id,email,full_name,phone,role,status,email_verified_at,created_at,updated_at FROM Users WHERE user_id=?', [$id]);
     if (!$u) fail('Không tìm thấy tài khoản.', 404);
@@ -49,6 +51,7 @@ function lock_active_admin_ids(array $admin): array {
 }
 
 function a_user_update(array $d, array $admin): array {
+    require_admin_actor($admin);
     $id = num_in($d, 'id', 1, 2147483647, 'Tài khoản');
     $role = isset($d['role']) ? enum_in($d, 'role', ['CUSTOMER', 'STAFF', 'ADMIN'], 'Vai trò') : null;
     $status = isset($d['status']) ? enum_in($d, 'status', ['ACTIVE', 'BANNED'], 'Trạng thái') : null;
@@ -80,11 +83,12 @@ function a_user_update(array $d, array $admin): array {
             'new_status' => $newStatus,
         ]);
     });
-    return a_user_for($id);
+    return a_user_for($id, $admin);
 }
-function a_user_for(int $id): array { $_GET['id'] = (string)$id; return a_user(); }
+function a_user_for(int $id, ?array $admin = null): array { $_GET['id'] = (string)$id; return a_user($admin); }
 
 function a_user_reset_password(array $d, array $admin): array {
+    require_admin_actor($admin);
     $id = num_in($d, 'id', 1, 2147483647, 'Tài khoản');
     if ($id === (int)$admin['user_id']) fail('Hãy đặt lại mật khẩu của chính bạn bằng tools/account.php (CLI) để tránh bị khóa ngoài hệ thống.', 403);
     $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
@@ -106,7 +110,8 @@ function a_user_reset_password(array $d, array $admin): array {
     return ['password' => $pw];
 }
 
-function a_contacts(): array {
+function a_contacts(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     $rows = query('SELECT contact_id,full_name,email,message,created_at FROM Contact_Messages ORDER BY contact_id DESC LIMIT 200')->fetchAll();
     return ['rows' => array_map(fn($r) => cast($r, ['contact_id'], [], ['created_at']), $rows)];
 }
