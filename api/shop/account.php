@@ -12,7 +12,9 @@ function account_signup(array $d): array {
     throttle('signup-email',$email,5);
     $result = auth_signup($email,$password,$name);
     return [
-        'verifySent' => (bool)($result['sent'] ?? false),
+        'verifySent' => array_key_exists('mailFailed', $result)
+            ? !$result['mailFailed']
+            : (bool)($result['sent'] ?? false),
         'email' => $email,
     ];
 }

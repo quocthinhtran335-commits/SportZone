@@ -120,6 +120,48 @@ try {
     }
     check(str_contains($noticeBody, 'login.html') && str_contains($noticeBody, 'forgot-password.html'), 'email thông báo có liên kết đăng nhập và quên mật khẩu');
 
+    // Public signup responses must not reveal whether a duplicate email belongs
+    // to a banned account. Banned accounts still receive no email artifact.
+    $publicNewEmail = 'public-new-' . bin2hex(random_bytes(4)) . '@example.com';
+    $publicNewBefore = glob($mailDir . '/*.eml') ?: [];
+    $publicNewResponse = account_signup([
+        'email' => $publicNewEmail,
+        'password' => 'PublicPass123!',
+        'confirm' => 'PublicPass123!',
+        'name' => 'Public New',
+    ]);
+    check($publicNewResponse['verifySent'] === true, 'account_signup email mới trả verifySent=true');
+    check(count(array_diff(glob($mailDir . '/*.eml') ?: [], $publicNewBefore)) === 1, 'account_signup email mới ghi đúng một email');
+
+    $publicActiveBefore = glob($mailDir . '/*.eml') ?: [];
+    $publicActiveResponse = account_signup([
+        'email' => 'USER@example.com',
+        'password' => 'AnotherPublicPass123!',
+        'confirm' => 'AnotherPublicPass123!',
+        'name' => 'Public Active Duplicate',
+    ]);
+    check($publicActiveResponse['verifySent'] === true, 'account_signup email trùng ACTIVE trả verifySent=true');
+    check(count(array_diff(glob($mailDir . '/*.eml') ?: [], $publicActiveBefore)) === 1, 'account_signup email trùng ACTIVE ghi đúng một email');
+
+    $bannedEmail = 'banned-public-' . bin2hex(random_bytes(4)) . '@example.com';
+    query("INSERT INTO Users (email,password_hash,full_name,status,email_verified_at) VALUES (?,?,?,'BANNED',NULL)", [
+        $bannedEmail,
+        password_hash('BannedPass123!', PASSWORD_DEFAULT),
+        'Banned Fixture',
+    ]);
+    $publicBannedBefore = glob($mailDir . '/*.eml') ?: [];
+    $publicBannedResponse = account_signup([
+        'email' => $bannedEmail,
+        'password' => 'BannedAttempt123!',
+        'confirm' => 'BannedAttempt123!',
+        'name' => 'Public Banned Attempt',
+    ]);
+    check($publicBannedResponse['verifySent'] === true, 'account_signup email trùng BANNED trả verifySent=true');
+    check($publicBannedResponse['verifySent'] === $publicNewResponse['verifySent']
+        && $publicBannedResponse['verifySent'] === $publicActiveResponse['verifySent'],
+        'account_signup không phân biệt trạng thái email qua verifySent');
+    check(count(array_diff(glob($mailDir . '/*.eml') ?: [], $publicBannedBefore)) === 0, 'account_signup email trùng BANNED không ghi email');
+
     $tokenOld = auth_issue_token($created['id']);
     $tokenNew = auth_issue_token($created['id']);
     rejected(fn() => auth_verify_email($tokenOld), 'TOKEN_REVOKED', 'gửi lại làm token cũ mất hiệu lực');

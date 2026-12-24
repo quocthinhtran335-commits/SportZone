@@ -24,7 +24,15 @@ function auth_signup(string $email, string $pw, string $name): array {
         if ((int)($e->errorInfo[1] ?? 0) === 1062) {
             $u = one('SELECT user_id,email,full_name,status,email_verified_at FROM Users WHERE email=?', [$email]);
             if (!$u || $u['status'] !== 'ACTIVE') {
-                return ['id' => $u ? (int)$u['user_id'] : 0, 'email' => $email, 'sent' => false, 'duplicate' => true];
+                // The banned-account path intentionally sends no mail, but must not
+                // expose that fact through the public signup response.
+                return [
+                    'id' => $u ? (int)$u['user_id'] : 0,
+                    'email' => $email,
+                    'sent' => false,
+                    'mailFailed' => false,
+                    'duplicate' => true,
+                ];
             }
             $sent = false;
             try {
@@ -34,7 +42,7 @@ function auth_signup(string $email, string $pw, string $name): array {
             } catch (Throwable $mailErr) {
                 error_log('SportZone duplicate signup mail: ' . $mailErr->getMessage());
             }
-            return ['id' => (int)$u['user_id'], 'email' => $u['email'], 'sent' => $sent, 'duplicate' => true];
+            return ['id' => (int)$u['user_id'], 'email' => $u['email'], 'sent' => $sent, 'mailFailed' => !$sent, 'duplicate' => true];
         }
         throw $e;
     }
@@ -42,7 +50,7 @@ function auth_signup(string $email, string $pw, string $name): array {
     $sent = false;
     try { $sent = auth_send_verification($id, $email, $name); }
     catch (Throwable $e) { error_log('SportZone verify mail: ' . $e->getMessage()); }
-    return ['id' => $id, 'email' => $email, 'sent' => $sent, 'duplicate' => false];
+    return ['id' => $id, 'email' => $email, 'sent' => $sent, 'mailFailed' => !$sent, 'duplicate' => false];
 }
 
 function auth_issue_token(int $userId, bool $onlyUnverified = false): ?string {
