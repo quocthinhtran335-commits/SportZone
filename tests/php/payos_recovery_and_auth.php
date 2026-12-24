@@ -285,9 +285,46 @@ try {
     $reconciled3 = a_payos_reconcile(['paymentId' => 1003], $admin);
     check($reconciled3['payments'][0]['payment_status'] === 'SUCCESS' && $reconciled3['payments'][0]['transaction_id'] === 'payos:TEST-REF-3', 'a_payos_reconcile resolves expired flagged PayOS payment to SUCCESS');
     check(one("SELECT audit_id FROM Admin_Audit_Logs WHERE action='payos_reconcile' AND target_id='1003'") !== null, 'a_payos_reconcile records Admin_Audit_Logs entry');
-    check(a_reconcile()['counts']['payos_reconcile'] === 0, 'resolved PayOS order disappears from payos_reconcile');
+    // ── Part A4b: transfer-review flag lifecycle ────────────────────────────
+    $qr5 = create_payos_order(1005, 'SZ-REVIEW-ACTIVE', 102, 150000);
+    query("UPDATE Payments SET failure_reason=? WHERE payment_id=?", ['PayOS cần đối soát giao dịch: Thanh toán #1005. Giao dịch lạ.', 1005]);
+    rejected(
+        fn() => a_payos_resolve_review(['paymentId' => 1005, 'note' => 'Chưa xử lý'], $admin),
+        409,
+        'PAYOS_REVIEW_STILL_ACTIVE',
+        'không đóng cờ khi đơn còn mở và payment PENDING'
+    );
+    check((string)one('SELECT failure_reason FROM Payments WHERE payment_id=1005')['failure_reason'] !== '', 'cờ active PENDING vẫn được giữ sau khi bị chặn');
 
-    // Part A5: Cancelling a flagged PayOS order removes it from payos_reconcile and mismatch count
+    // A SUCCESS payment is safe to resolve even when the order remains active.
+    $resolveSuccess = a_payos_resolve_review(['paymentId' => 1003, 'note' => 'Đã kiểm tra sao kê và xử lý xong'], $admin);
+    check(($resolveSuccess['payments'][0]['failure_reason'] ?? null) === null, 'đóng cờ thành công sau khi payment chuyển SUCCESS');
+    check(a_reconcile()['counts']['payos_reconcile'] === 0, 'resolve review làm giảm payos_reconcile về 0');
+    check(one("SELECT audit_id FROM Admin_Audit_Logs WHERE action='payos_resolve_review' AND target_id='1003'") !== null, 'resolve review ghi audit log');
+
+    // Replaying the original transfer remains a duplicate; a new reference is
+    // a distinct unexplained transfer and must raise the review flag again.
+    check(payos_webhook($wh3 = make_webhook(1003, 300000, 'TEST-REF-3', '2026-11-26 11:00:00')) === 'duplicate', 'webhook cũ retry sau khi đóng cờ vẫn là duplicate');
+    check(payos_webhook(make_webhook(1003, 300000, 'TEST-REF-NEW', '2026-11-26 11:30:00')) === 'reconcile', 'webhook reference mới vẫn gắn lại cờ đối soát');
+    check(payos_has_transfer_issue(one('SELECT * FROM Payments WHERE payment_id=1003')), 'reference mới khôi phục cờ PayOS transfer issue');
+
+    // A closed order can resolve its transfer-review flag while payment stays PENDING.
+    $qr6 = create_payos_order(1006, 'SZ-REVIEW-CLOSED', 102, 160000);
+    query("UPDATE Payments SET failure_reason=? WHERE payment_id=?", ['PayOS cần đối soát giao dịch: Thanh toán #1006. Giao dịch lạ.', 1006]);
+    query("UPDATE Orders SET order_status='CANCELLED',cancelled_at=UTC_TIMESTAMP() WHERE order_id=?", [1006]);
+    $resolveCancelled = a_payos_resolve_review(['paymentId' => 1006, 'note' => 'Đã hủy đơn và hoàn tất kiểm tra'], $admin);
+    check(($resolveCancelled['payments'][0]['failure_reason'] ?? null) === null, 'đóng cờ thành công sau khi đơn CANCELLED');
+    check(a_reconcile()['counts']['payos_reconcile'] === 1, 'chỉ cờ mới từ reference mới còn trong hàng đợi');
+
+    $staff = ['user_id' => 102, 'role' => 'STAFF'];
+    rejected(
+        fn() => a_payos_resolve_review(['paymentId' => 1003, 'note' => 'Staff không được phép'], $staff),
+        403,
+        '',
+        'STAFF không được đóng cờ PayOS transfer review'
+    );
+
+
     $qr4 = create_payos_order(1004, 'SZ-REC-CANCEL', 102, 180000);
     $GLOBALS['payos_http_transport'] = function (string $method, string $path, ?array $data) use ($qr4): array {
         if ($method === 'POST') return ['code' => '231', 'desc' => 'Payment link already exists'];

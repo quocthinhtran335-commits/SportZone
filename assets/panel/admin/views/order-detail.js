@@ -132,8 +132,9 @@ function payBox(p, d) {
       ${p.failure_reason ? html`<dt>Lý do không thu được</dt><dd>${p.failure_reason}</dd>` : ''}
       ${p.payment_status === 'SUCCESS' ? html`<dt>Đã/đang hoàn</dt><dd>${money(p.refunded)} · còn có thể hoàn ${money(p.refundable)}</dd>` : ''}
     </dl>
-    ${p.can_confirm || p.can_reject || p.can_payos_reconcile || (p.payment_status === 'SUCCESS' && p.refundable > 0) ? html`<div class="od-actions" style="margin:10px 0 0">
+    ${p.can_confirm || p.can_reject || p.can_payos_reconcile || p.can_payos_resolve_review || (p.payment_status === 'SUCCESS' && p.refundable > 0) ? html`<div class="od-actions" style="margin:10px 0 0">
       ${p.can_payos_reconcile ? html`<button class="btn sm primary" data-act="payos-reconcile" data-id="${p.payment_id}">Đối soát lại PayOS</button>` : ''}
+    ${p.can_payos_resolve_review ? html`<button class="btn sm" data-act="payos-resolve-review" data-id="${p.payment_id}">Đánh dấu đã đối soát</button>` : ''}
       ${p.can_confirm ? html`<button class="btn sm primary" data-act="pay-confirm" data-id="${p.payment_id}">Xác nhận đã nhận tiền</button>` : ''}
       ${p.can_reject ? html`<button class="btn sm danger" data-act="pay-reject" data-id="${p.payment_id}">${p.payment_method === 'COD' ? 'Xác nhận chưa thu COD' : 'Không nhận được tiền'}</button>` : ''}
       ${p.payment_status === 'SUCCESS' && p.refundable > 0 ? html`<button class="btn sm" data-act="refund-new" data-id="${p.payment_id}">Tạo khoản hoàn riêng của đơn</button>` : ''}
@@ -196,6 +197,16 @@ export async function openOrder(code, { onChange } = {}) {
         try { update(await api.get('order', { code: o().order_code })); } catch {}
         throw err;
       }
+    }
+    if (a === 'payos-resolve-review' && pay) {
+      return openDialog({
+        title: 'Xác nhận đã đối soát giao dịch PayOS', submit: 'Đánh dấu đã đối soát', size: 'sm',
+        body: html`<div class="stack"><p class="muted">Chỉ xác nhận sau khi đã kiểm tra giao dịch và xử lý xong khoản tiền liên quan.</p>${textarea('Ghi chú đối soát', 'note', { required: true, attrs: 'maxlength="400" rows="3" minlength="3" placeholder="Ví dụ: Đã kiểm tra sao kê và hoàn tiền cho khách…"' })}</div>`,
+        onSubmit: async (f, v) => {
+          if ((v.note || '').trim().length < 3) throw new Error('Ghi chú đối soát phải có ít nhất 3 ký tự.');
+          update(await api.post('payos_resolve_review', { paymentId: id, note: v.note }), 'Đã đóng cờ đối soát PayOS');
+        },
+      });
     }
     if (a === 'pay-reject' && pay) {
       const cod = pay.payment_method === 'COD';

@@ -25,7 +25,7 @@ const ADMIN_POST = [
     'category_save' => 'a_category_save', 'category_delete' => 'a_category_delete', 'brand_save' => 'a_brand_save', 'brand_delete' => 'a_brand_delete',
     'product_save' => 'a_product_save', 'product_status' => 'a_product_status', 'image_upload' => 'a_image_upload',
     'coupon_save' => 'a_coupon_save', 'coupon_toggle' => 'a_coupon_toggle', 'coupon_delete' => 'a_coupon_delete',
-    'order_confirm' => 'a_order_confirm', 'order_cancel' => 'a_order_cancel', 'pay_confirm' => 'a_pay_confirm', 'pay_reject' => 'a_pay_reject', 'payos_reconcile' => 'a_payos_reconcile',
+    'order_confirm' => 'a_order_confirm', 'order_cancel' => 'a_order_cancel', 'pay_confirm' => 'a_pay_confirm', 'pay_reject' => 'a_pay_reject', 'payos_reconcile' => 'a_payos_reconcile', 'payos_resolve_review' => 'a_payos_resolve_review',
     'refund_create' => 'a_refund_create', 'refund_update' => 'a_refund_update', 'return_receive' => 'a_return_receive', 'return_approve' => 'a_return_approve', 'return_reject' => 'a_return_reject', 'ship_update' => 'a_ship_update',
     'stock_adjust' => 'a_stock_adjust', 'user_update' => 'a_user_update', 'user_reset_password' => 'a_user_reset_password',
 ];

@@ -279,6 +279,7 @@ function order_detail(string $code, array $actor): array {
             'cod_status' => cod_collection_status($p, $o),
             'can_reject' => $isAdmin && payment_rejection_allowed($o, $p, $qr),
             'can_payos_reconcile' => $isAdmin && ($qr['provider'] ?? '') === 'PAYOS' && ($isPayosUnlinked || $isPayosFlagged || $hasPayosTransferIssue) && $ps === 'PENDING' && $active,
+            'can_payos_resolve_review' => $isAdmin && ($qr['provider'] ?? '') === 'PAYOS' && $hasPayosTransferIssue && (!$active || $ps !== 'PENDING'),
             'confirm_hint' => $noCollection ? 'Đơn 0đ không cần thu tiền.' : ($isCod ? 'COD: chỉ xác nhận sau khi đơn đã giao và đã thu tiền mặt.' : 'Chuyển khoản: nhập mã giao dịch ngân hàng và đúng số tiền cần thu.'),
         ]);
     }
@@ -388,7 +389,7 @@ function recon_conditions(): array {
     return [
         'payos_reconcile' => ["EXISTS (SELECT 1 FROM QR_Payments q WHERE q.payment_id=p.payment_id AND q.provider='PAYOS') AND
             ((p.payment_status='PENDING' AND o.order_status NOT IN ('CANCELLED','RETURNED') AND p.failure_reason LIKE 'PayOS cần đối soát:%')
-             OR p.failure_reason LIKE 'PayOS cần đối soát giao dịch:%')", 'o.created_at ASC,p.payment_id ASC'],
+             OR (p.failure_reason LIKE 'PayOS cần đối soát giao dịch:%' AND p.failure_reason IS NOT NULL))", 'o.created_at ASC,p.payment_id ASC'],
         'cod_uncollected' => ["o.order_status='DELIVERED' AND p.payment_method='COD' AND p.payment_status<>'SUCCESS' AND NOT " . COD_NO_COLLECTION_SQL, 'o.delivered_at ASC'],
         'cod_failed_active' => ["o.order_status IN ('PENDING','PROCESSING','SHIPPING') AND p.payment_method='COD' AND p.payment_status='FAILED'", 'o.created_at ASC'],
         'bank_waiting' => ["p.payment_method<>'COD' AND p.payment_status IN ('PENDING','FAILED') AND o.order_status NOT IN ('CANCELLED','RETURNED')", 'o.created_at ASC'],

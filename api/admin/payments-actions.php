@@ -152,6 +152,42 @@ function a_payos_reconcile(array $d, array $admin): array {
     return order_detail($res['code'], $admin);
 }
 
+function a_payos_resolve_review(array $d, array $admin): array {
+    require_admin_actor($admin);
+    $pid = num_in($d, 'paymentId', 1, PHP_INT_MAX, 'Thanh toán');
+    $note = str_in($d, 'note', 400, 3, 'Ghi chú đối soát');
+    $first = one('SELECT order_id FROM Payments WHERE payment_id=?', [$pid]);
+    if (!$first) fail('Không tìm thấy thanh toán.', 404);
+    $code = tx(function () use ($pid, $first, $note, $admin) {
+        $o = one('SELECT * FROM Orders WHERE order_id=? FOR UPDATE', [$first['order_id']]);
+        if (!$o) fail('Không tìm thấy đơn hàng.', 404);
+        $pays = lock_payments((int)$o['order_id']);
+        $p = null;
+        foreach ($pays as $x) if ((int)$x['payment_id'] === $pid) $p = $x;
+        if (!$p) fail('Không tìm thấy thanh toán.', 404);
+        $qr = one('SELECT * FROM QR_Payments WHERE payment_id=? FOR UPDATE', [$pid]);
+        if (!$qr || $qr['provider'] !== 'PAYOS') fail('Thanh toán này không sử dụng PayOS.', 409);
+        if (!payos_has_transfer_issue($p)) fail('Thanh toán không có cờ PayOS cần đối soát giao dịch.', 409, 'PAYOS_REVIEW_NOT_FOUND');
+        $active = order_is_active($o['order_status']);
+        if ($active && $p['payment_status'] === 'PENDING') {
+            fail('Hãy hủy đơn hoặc đối soát sang SUCCESS trước khi đóng cờ PayOS.', 409, 'PAYOS_REVIEW_STILL_ACTIVE');
+        }
+        $previousReason = $p['failure_reason'];
+        query('UPDATE Payments SET failure_reason=NULL,updated_at=UTC_TIMESTAMP() WHERE payment_id=?', [$pid]);
+        track((int)$o['order_id'], $o['order_status'], 'Quản trị viên xác nhận đã đối soát giao dịch PayOS #' . $pid . ': ' . $note, (int)$admin['user_id']);
+        audit_log($admin, 'payos_resolve_review', 'payment', (string)$pid,
+            'Xác nhận đã đối soát giao dịch PayOS #' . $pid . ' đơn ' . $o['order_code'], [
+                'order_id' => (int)$o['order_id'],
+                'order_code' => $o['order_code'],
+                'payment_id' => $pid,
+                'previous_reason' => $previousReason,
+                'note' => $note,
+            ]);
+        return $o['order_code'];
+    });
+    return order_detail($code, $admin);
+}
+
 // ── Hoàn tiền ──────────────────────────────────────────────────────────────
 function a_refund_create(array $d, array $admin): array {
     require_admin_actor($admin);
