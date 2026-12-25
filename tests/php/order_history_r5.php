@@ -4,7 +4,7 @@ declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 require_once __DIR__ . '/../../api/core/bootstrap.php';
 require_once __DIR__ . '/../../api/core/realtime.php';
-require_once __DIR__ . '/../../api/shop.php';
+require_once __DIR__ . '/../../api/shop/loader.php';
 
 function check(bool $condition, string $name): void {
     if (!$condition) throw new RuntimeException("FAIL: $name");

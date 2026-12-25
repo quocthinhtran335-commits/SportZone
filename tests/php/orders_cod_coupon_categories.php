@@ -18,7 +18,7 @@ if (($argv[1] ?? '') === '--coupon-worker') {
     $goFile = $argv[6];
 
     $config['db_name'] = $testDb;
-    require_once __DIR__ . '/../../api/shop.php';
+    require_once __DIR__ . '/../../api/shop/loader.php';
     $_SESSION = ['coupon' => 'RACE1'];
 
     $u = one('SELECT * FROM Users WHERE user_id=?', [$userId]);
@@ -77,7 +77,7 @@ db()->exec($schema);
 foreach (['lib', 'catalog', 'orders-read', 'orders-actions'] as $module) {
     require_once __DIR__ . '/../../api/admin/' . $module . '.php';
 }
-require_once __DIR__ . '/../../api/shop.php';
+require_once __DIR__ . '/../../api/shop/loader.php';
 
 $_SESSION = ['csrf' => 'test-csrf', 'coupon' => ''];
 $_GET = [];

@@ -11,7 +11,7 @@ function check(bool $condition, string $name): void {
     echo "PASS: $name\n";
 }
 
-require_once __DIR__ . '/../../api/shop.php';
+require_once __DIR__ . '/../../api/shop/loader.php';
 require_once __DIR__ . '/../../api/core/realtime.php';
 
 function insert_order(int $id, int $userId): void {

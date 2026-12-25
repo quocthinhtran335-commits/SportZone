@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/core/bootstrap.php';
-require_once __DIR__.'/shop.php';
+require_once __DIR__.'/shop/loader.php';
 
 // ── Lưu lịch sử chat vào Chat_Sessions / Chat_Messages ──────────────────────
 // Khách đã đăng nhập: phiên gắn user_id. Khách vãng lai: gắn mã băm của token

@@ -16,7 +16,7 @@ if (($argv[1] ?? '') === '--cart-worker') {
     $goFile = $argv[8];
 
     $config['db_name'] = $testDb;
-    require_once __DIR__ . '/../../api/shop.php';
+    require_once __DIR__ . '/../../api/shop/loader.php';
 require_once __DIR__ . '/../../api/core/realtime.php';
     $_SESSION = [
         'uid' => $userId,
@@ -75,7 +75,7 @@ $schema = preg_replace('/^CREATE DATABASE[^\n]*\n/m', '', $schema);
 $schema = preg_replace('/^USE [^\n]*\n/m', '', $schema);
 db()->exec($schema);
 
-require_once __DIR__ . '/../../api/shop.php';
+require_once __DIR__ . '/../../api/shop/loader.php';
 require_once __DIR__ . '/../../api/core/realtime.php';
 
 function check(bool $condition, string $name): void {

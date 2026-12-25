@@ -27,7 +27,7 @@ Cấu trúc thư mục
 - api/: đầu mối xử lý phía máy chủ — index.php (cửa hàng), admin.php (quản trị), staff.php (nhân viên), chat.php (chatbot). Thư viện dùng chung nằm trong api/core/ (cấu hình, bootstrap, auth, mailer, realtime, panel-api.php), hàm cửa hàng trong api/shop/, hàm quản trị trong api/admin/ (thao tác đơn hàng tách gọn thành orders-actions.php, payments-actions.php, shipments-actions.php, returns-actions.php), cổng thanh toán trong api/payments/.
 - database/: script cài mới (01_install_new.sql), nâng cấp cũ (02_upgrade_existing.sql) và thư mục migrations/ chứa các migration 03..10 (tự động đọc bởi tools/migrate.php).
 - tools/: công cụ chạy bằng dòng lệnh như cấp quyền admin, sao lưu database, dọn dữ liệu cũ.
-- tests/: kiểm thử được chia thành php/ (API & DB), js/ (unit test Node.js) và ui/ (Playwright Python). Xem tests/README.md.
+- tests/: kiểm thử được chia thành php/ (API & DB), js/ (unit test Node.js), ui/ (Playwright Python) và ops/ (sao lưu/vận hành CLI). Xem tests/README.md.
 - realtime/: dịch vụ Node.js WebSocket cập nhật ảnh sản phẩm theo thời gian thực.
 - storage/: nơi lưu email gửi đi ở chế độ local và các bản sao lưu database.
 - images/: ảnh sản phẩm hiện có (giữ phẳng để khớp với đường dẫn trong database hiện tại và tools/cleanup.php).

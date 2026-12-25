@@ -3,7 +3,7 @@
 declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 require __DIR__ . '/../../api/core/bootstrap.php';
-require __DIR__ . '/../../api/shop.php';
+require __DIR__ . '/../../api/shop/loader.php';
 require __DIR__ . '/../../api/admin/lib.php';
 require __DIR__ . '/../../api/admin/orders-read.php';
 require __DIR__ . '/../../api/admin/orders-actions.php';

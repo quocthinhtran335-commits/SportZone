@@ -14,7 +14,7 @@ $schema = preg_replace('/^CREATE DATABASE[^\n]*\n/m', '', $schema);
 $schema = preg_replace('/^USE [^\n]*\n/m', '', $schema);
 db()->exec($schema);
 
-require __DIR__ . '/../../api/shop.php';
+require __DIR__ . '/../../api/shop/loader.php';
 require_once __DIR__ . '/../../api/core/realtime.php';
 $_SESSION = [];
 

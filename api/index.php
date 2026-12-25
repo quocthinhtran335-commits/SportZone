@@ -5,7 +5,7 @@ require __DIR__.'/core/bootstrap.php';
 apply_security_headers(true);
 header('Content-Type: application/json; charset=utf-8');
 start_app_session();
-require __DIR__.'/shop.php';
+require __DIR__.'/shop/loader.php';
 require __DIR__.'/core/auth.php';
 require __DIR__.'/core/realtime.php';
 try {

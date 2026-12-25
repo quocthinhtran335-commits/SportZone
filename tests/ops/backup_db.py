@@ -1,4 +1,4 @@
-"""C02/C01: python3 tests/ui/backup_db.py (POSIX, PHP 8).
+"""C02/C01: python3 tests/ops/backup_db.py (POSIX, PHP 8).
 Optional --restore: set DB_PORT to a disposable loopback MariaDB port (not 3306)
 with passwordless test root and mariadb + mysqldump in PATH. No project config,
 backup directory or existing schema is used.
