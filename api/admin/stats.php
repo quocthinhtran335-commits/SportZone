@@ -20,7 +20,8 @@ function period_keys(string $from, string $to, string $group): array {
     return $keys;
 }
 
-function a_stats(): array {
+function a_stats(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     $from = date_arg('from') ?? vn_today(-29);
     $to = date_arg('to') ?? vn_today();
     if ($from > $to) fail('Ngày bắt đầu phải trước ngày kết thúc.');

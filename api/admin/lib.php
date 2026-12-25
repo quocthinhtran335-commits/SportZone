@@ -18,6 +18,11 @@ if (!function_exists('require_staff_or_admin_actor')) {
         if (!in_array($actor['role'] ?? '', ['STAFF', 'ADMIN'], true)) fail('Khu vực chỉ dành cho nhân viên và quản trị viên.', 403);
     }
 }
+if (!function_exists('require_admin_actor')) {
+    function require_admin_actor(array $actor, string $msg = 'Thao tác này chỉ quản trị viên được thực hiện.'): void {
+        if (($actor['role'] ?? '') !== 'ADMIN') fail($msg, 403);
+    }
+}
 
 // ── Đọc và kiểm tra dữ liệu vào ────────────────────────────────────────────
 function str_in(array $d, string $k, int $max, int $min = 1, string $label = ''): string {
@@ -175,7 +180,8 @@ function audit_log(array $actor, string $action, string $targetType, $targetId =
 }
 
 // Đọc nhật ký kiểm toán quản trị có phân trang và lọc.
-function a_audit_logs(): array {
+function a_audit_logs(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     [$page, $size, $offset] = page_args(30);
     $where = ['1=1'];
     $args = [];

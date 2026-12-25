@@ -154,6 +154,9 @@ function a_payos_reconcile(array $d, array $admin): array {
 
 function a_payos_resolve_review(array $d, array $admin): array {
     require_admin_actor($admin);
+    if (!function_exists('payos_has_transfer_issue')) {
+        require_once __DIR__ . '/../payments/qr-payment.php';
+    }
     $pid = num_in($d, 'paymentId', 1, PHP_INT_MAX, 'Thanh toán');
     $note = str_in($d, 'note', 400, 3, 'Ghi chú đối soát');
     $first = one('SELECT order_id FROM Payments WHERE payment_id=?', [$pid]);

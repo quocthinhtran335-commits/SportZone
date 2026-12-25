@@ -35,8 +35,8 @@ async function panelJson(response) {
   }
   return data.data;
 }
-// Đường dẫn API: trang nhân viên đặt window.SZ_API_PATH='../api/staff.php' trước khi nạp module này.
-const API_BASE = window.SZ_API_PATH || '../api/admin.php';
+// Đường dẫn API: trang nhân viên đặt data-api-path="../api/staff.php" trên <html> (hoặc window.SZ_API_PATH).
+const API_BASE = window.SZ_API_PATH || document.documentElement?.dataset?.apiPath || '../api/admin.php';
 export const api = {
   csrf: '', onAuthLost: null, accessLost: false,
   async call(url, opts) { return panelJson(await panelFetch(url, opts)); },
@@ -114,7 +114,17 @@ export const payBadge = (s, codStatus) => codStatus === 'NOT_REQUIRED'
 export const shipBadge = s => s ? badge(SHIP_TONE[s] ?? '', SHIP_LABEL[s] ?? s) : html`<span class="faint">Chưa có vận đơn</span>`;
 export const refundBadge = s => badge(REFUND_TONE[s] ?? '', REFUND_LABEL[s] ?? s);
 export const productBadge = s => badge(PRODUCT_TONE[s] ?? '', PRODUCT_STATUS[s] ?? s);
-export const imgSrc = u => /^(images|assets)\//.test(u || '') ? '../' + u : (u || '../assets/icons/product-placeholder.svg');
+export const imgSrc = u => {
+  const s = String(u ?? '').trim();
+  if (/^(images|assets)\//.test(s)) return '../' + s;
+  if (/^\.\.\/(images|assets)\//.test(s)) return s;
+  if (!s) return '../assets/icons/product-placeholder.svg';
+  try {
+    const parsed = new URL(s, document.baseURI);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+  } catch { /* fallback below */ }
+  return '../assets/icons/product-placeholder.svg';
+};
 export const thumb = (u, alt = '') => html`<img class="thumb" src="${imgSrc(u)}" alt="${alt}" loading="lazy">`;
 document.addEventListener('error', e => {
   const t = e.target;

@@ -202,13 +202,16 @@ try {
             '08_review_schema.sql',
             '09_inventory_count_version.sql',
             '10_refund_retry_source.sql',
+            '11_mail_outbox.sql',
         ],
-        'migrate_discover finds numbered upgrade SQL files 03..10'
+        'migrate_discover finds numbered upgrade SQL files 03..11'
     );
 
     // So sánh cài mới với nâng cấp DB có dữ liệu nhưng chưa có bảng yêu cầu C09.
     $requestSchema = one('SHOW CREATE TABLE Inventory_Requests')['Create Table'];
     query('DROP TABLE Inventory_Requests');
+    $mailOutboxSchema = one('SHOW CREATE TABLE Mail_Outbox')['Create Table'];
+    query('DROP TABLE Mail_Outbox');
 
     // Emulate an existing installation without revision 08, then confirm
     // upgrading creates the same structures as the fresh installer.
@@ -236,6 +239,7 @@ try {
     check($run1['applied'] === $expectedVersions, 'first migrate_run applies all discovered migrations');
     check($run1['skipped'] === [], 'first migrate_run skips none');
     check(one('SHOW CREATE TABLE Inventory_Requests')['Create Table'] === $requestSchema, 'migrations 07 + 09 match the fresh-install Inventory_Requests schema');
+    check(one('SHOW CREATE TABLE Mail_Outbox')['Create Table'] === $mailOutboxSchema, 'migration 11 matches the fresh-install Mail_Outbox schema');
 
     $actualReviewIndexes = query("SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX
         FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA=DATABASE()

@@ -217,6 +217,22 @@ function cleanup_mail_logs(bool $apply = false, int $maxDays = 7, ?string $mailD
     return $count;
 }
 
+function cleanup_mail_outbox(bool $apply = false, int $maxDays = 14): int {
+    $maxDays = max(0, $maxDays);
+    $where = "status IN ('SENT','FAILED') AND updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL {$maxDays} DAY)";
+    if (!$apply) {
+        return (int)one("SELECT COUNT(*) AS n FROM Mail_Outbox WHERE $where")['n'];
+    }
+
+    $total = 0;
+    do {
+        $deleted = query("DELETE FROM Mail_Outbox WHERE $where ORDER BY mail_id ASC LIMIT 500")->rowCount();
+        $total += $deleted;
+    } while ($deleted === 500);
+
+    return $total;
+}
+
 if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
     $args = array_slice($argv ?? [], 1);
     $apply = false;
@@ -232,6 +248,7 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
         'sessions' => false,
         'images' => false,
         'mail_logs' => false,
+        'mail_outbox' => false,
     ];
 
     foreach ($args as $arg) {
@@ -253,6 +270,8 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
             $targets['images'] = true;
         } elseif ($arg === '--mail-logs') {
             $targets['mail_logs'] = true;
+        } elseif ($arg === '--mail-outbox') {
+            $targets['mail_outbox'] = true;
         } elseif ($arg === '--all-images') {
             $allImages = true;
         } elseif ($arg === '--confirm-all-images') {
@@ -265,7 +284,7 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
             }
             $imageAgeHours = (int)$val;
         } elseif ($arg === '--help' || $arg === '-h') {
-            echo "Usage: php tools/cleanup.php [--dry-run|--apply] [--all] [--rate-limits] [--tokens] [--chats] [--sessions] [--images] [--mail-logs] [--image-age-hours=24] [--all-images --confirm-all-images]\n";
+            echo "Usage: php tools/cleanup.php [--dry-run|--apply] [--all] [--rate-limits] [--tokens] [--chats] [--sessions] [--images] [--mail-logs] [--mail-outbox] [--image-age-hours=24] [--all-images --confirm-all-images]\n";
             exit(0);
         } else {
             fwrite(STDERR, "Unknown option: $arg\n");
@@ -321,6 +340,10 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
         if ($targets['mail_logs']) {
             $n = cleanup_mail_logs($apply, 7);
             echo ($apply ? "Deleted" : "Would delete") . " mail logs (*.eml): $n\n";
+        }
+        if ($targets['mail_outbox']) {
+            $n = cleanup_mail_outbox($apply);
+            echo ($apply ? "Deleted" : "Would delete") . " Mail_Outbox: $n\n";
         }
     } catch (Throwable $e) {
         fwrite(STDERR, "Cleanup failed: " . $e->getMessage() . "\n");

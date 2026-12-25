@@ -13,10 +13,10 @@ DirectoryIndex index.php index.html
     Require all denied
 </FilesMatch>
 
-# storage/ has its own deny rule; deny its common artifact types here as defense in depth.
-<FilesMatch "^(storage|.*[\\/]storage)[\\/].*">
-    Require all denied
-</FilesMatch>
+# storage/ and realtime/ have their own deny rules; deny direct URL access here as defense in depth.
+<IfModule mod_alias.c>
+    RedirectMatch 404 "(?i)(?:^|/)(?:storage|realtime)(?:/|$)"
+</IfModule>
 
 <IfModule mod_headers.c>
     Header always set X-Content-Type-Options "nosniff"
@@ -24,4 +24,5 @@ DirectoryIndex index.php index.html
     Header always set Referrer-Policy "strict-origin-when-cross-origin"
     Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
     Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
 </IfModule>

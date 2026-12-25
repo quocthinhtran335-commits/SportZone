@@ -163,7 +163,8 @@ export function createPanelApp({
       me = await api.me();
     } catch (err) {
       if (api.accessLost) return;
-      mount($('#gate'), html`<div class="panel"><h1>Chưa kết nối được máy chủ</h1><p>${err.message}</p><button class="btn primary" onclick="location.reload()">Thử lại</button></div>`);
+      mount($('#gate'), html`<div class="panel"><h1>Chưa kết nối được máy chủ</h1><p>${err.message}</p><button class="btn primary" id="gate-retry" type="button">Thử lại</button></div>`);
+      $('#gate-retry')?.addEventListener('click', () => location.reload());
       $('#gate').hidden = false;
       return;
     }

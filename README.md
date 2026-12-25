@@ -98,6 +98,7 @@ Chạy toàn bộ unit test JS: node --test tests/js/*.test.mjs
 - php tools/cleanup.php --sessions xem trước các phiên đã hết hạn; chỉ thêm --apply để dọn thật.
 - php tools/qr-setup.php --migrate đăng ký và áp dụng migration QR 03 dưới cùng khóa với tools/migrate.php; chạy tools/migrate.php riêng cho toàn bộ schema.
 - `php tools/backup-db.php` tạo bản sao lưu trong `storage/backups` và chỉ sau khi xác minh bản mới thành công mới dọn bản do công cụ này tạo cho đúng máy chủ, cổng và tên database (mặc định quá 14 ngày, tính theo thời gian sửa tệp). `--keep-days=0` giữ tất cả bản sao lưu, không dọn tệp cũ. Tệp tên theo định dạng cũ, bản lưu thủ công, database khác, liên kết tượng trưng và `.part` không bị dọn tự động; chủ động rà soát và giữ bản cần thiết ở nơi lưu trữ riêng. Tên chứa dấu `~sz2_` là định dạng mới dành cho bản sao lưu do công cụ quản lý. Không cần migration database cho thay đổi này.
+- Hàng đợi email bất đồng bộ (tùy chọn): áp dụng migration `11_mail_outbox.sql` (`Mail_Outbox`), bật `mail.async = true` (hoặc biến môi trường `MAIL_ASYNC=1`), chạy worker `php tools/send-mail-queue.php [--dry-run] [--limit=20] [--max-attempts=5]` định kỳ để gửi email, và dọn bản ghi cũ đã hoàn tất bằng `php tools/cleanup.php --mail-outbox` (mặc định dry-run, chỉ thêm `--apply` để xóa thật).
 - Trên Windows, giới hạn ACL thư mục tạm của tài khoản chạy sao lưu và storage/backups (PHP chmod không đặt quyền POSIX trên Windows).
 
 Realtime image updates

@@ -1,5 +1,5 @@
 // Danh mục, lọc, tìm kiếm, chi tiết sản phẩm, yêu thích (wishlist), trang chủ và các trang thông tin.
-import { state, $, esc, money, read, user, product, M, bgVar, icon, title, empty, field } from './api.js';
+import { state, $, esc, money, read, user, product, productImageUrl, bgVar, icon, title, empty, field } from './api.js';
 
 export const cats = [
   ['running-shoes', 'Giày chạy bộ', 'Mỗi bước tiến xa', 'images/running-white-01.jpg'],
@@ -34,7 +34,7 @@ export const catName = c => activeCategories().find(x => x.slug === c)?.name
   || state.products.find(p => p.cat === c)?.catName
   || STATIC_CAT_META[c]?.name
   || 'Sản phẩm';
-export const image = p => `<img${p?.productId ? ` data-product-id="${esc(p.productId)}"` : ''} src="${esc(M(p?.image || 'assets/icons/product-placeholder.svg'))}" alt="${esc(p?.name || 'Sản phẩm')}" loading="lazy" onload="fit(this)" onerror="this.onerror=null;this.src='../assets/icons/product-placeholder.svg'">`;
+export const image = p => `<img${p?.productId ? ` data-product-id="${esc(p.productId)}"` : ''} src="${esc(productImageUrl(p?.image))}" alt="${esc(p?.name || 'Sản phẩm')}" loading="lazy">`;
 export const wished = id => read('wishlist', []).includes(id);
 const pendingWishes = new Set();
 export const wishlistPending = id => pendingWishes.has(id);
@@ -101,7 +101,7 @@ export function home() {
     const prodImg = state.products.find(p => p.cat === c.slug && p.image && p.image !== 'assets/icons/product-placeholder.svg')?.image;
     const photo = meta?.photo || prodImg || 'assets/icons/product-placeholder.svg';
     const desc = meta?.desc || 'Khám phá sản phẩm nổi bật';
-    return `<a class="category" href="${catUrl(c.slug)}"><img src="${esc(photo)}" alt="" loading="lazy"><strong>${esc(c.name)}</strong><span>${esc(desc)}</span><b class="chip-arr" aria-hidden="true"><i class="arr" aria-hidden="true"></i></b></a>`;
+    return `<a class="category" href="${catUrl(c.slug)}"><img src="${esc(productImageUrl(photo))}" alt="" loading="lazy"><strong>${esc(c.name)}</strong><span>${esc(desc)}</span><b class="chip-arr" aria-hidden="true"><i class="arr" aria-hidden="true"></i></b></a>`;
   }).join('');
   return `
     <div class="hero">

@@ -538,6 +538,21 @@ CREATE TABLE IF NOT EXISTS `Admin_Audit_Logs` (
  KEY `idx_audit_actor` (`actor_user_id`, `created_at`),
  CONSTRAINT `fk_audit_actor` FOREIGN KEY (`actor_user_id`) REFERENCES `Users` (`user_id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS `Mail_Outbox` (
+    `mail_id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+    `recipient_email` VARCHAR(254) NOT NULL,
+    `subject` VARCHAR(255) NOT NULL,
+    `html_body` MEDIUMTEXT NOT NULL,
+    `text_body` MEDIUMTEXT NOT NULL,
+    `status` ENUM('PENDING','SENT','FAILED') NOT NULL DEFAULT 'PENDING',
+    `attempts` INT NOT NULL DEFAULT 0,
+    `last_error` VARCHAR(500) NULL,
+    `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `sent_at` DATETIME NULL,
+    KEY `idx_mail_outbox_status_created` (`status`, `created_at`),
+    KEY `idx_mail_outbox_updated` (`updated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 START TRANSACTION;
 INSERT INTO Categories (name,slug) VALUES ('Giày chạy bộ','running-shoes') ON DUPLICATE KEY UPDATE name=VALUES(name);
 INSERT INTO Categories (name,slug) VALUES ('Giày bóng rổ','basketball-shoes') ON DUPLICATE KEY UPDATE name=VALUES(name);

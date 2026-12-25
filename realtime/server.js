@@ -154,9 +154,9 @@ function createRealtimeServer(config) {
   const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 4096 });
 
   function sameSecret(value) {
-    const provided = Buffer.from(String(value || ''));
-    const expected = Buffer.from(token);
-    return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+    const provided = crypto.createHash('sha256').update(String(value || '')).digest();
+    const expected = crypto.createHash('sha256').update(token).digest();
+    return crypto.timingSafeEqual(provided, expected);
   }
 
   function publish(message) {

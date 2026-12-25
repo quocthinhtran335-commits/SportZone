@@ -4,11 +4,14 @@ import {
   completeStateRequest,
   paintProductImages,
   productImageCssValue,
+  productImageUrl,
   reconcileStateImages,
   registerStateRequest,
   settleStateRequest,
   stateRequestGeneration,
 } from './product-image-state.mjs';
+
+export { productImageUrl };
 
 const stateRequestSeq = new WeakMap();
 const stateActions = new Set(['state', 'login', 'logout', 'profile', 'cart', 'coupon', 'order', 'review', 'contact', 'wishlist']);

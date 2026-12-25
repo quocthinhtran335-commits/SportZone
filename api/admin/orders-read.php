@@ -416,7 +416,8 @@ function report_date_range(): array {
     return [$from, $to, vn_start_utc($from), vn_end_utc($to)];
 }
 
-function a_reconcile(): array {
+function a_reconcile(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     [$from, $to, $s, $e] = report_date_range();
     $coll = query("SELECT payment_method,COUNT(*) AS n,COALESCE(SUM(amount),0) AS amt FROM Payments WHERE payment_status='SUCCESS' AND paid_at>=? AND paid_at<? GROUP BY payment_method", [$s, $e])->fetchAll();
     $ref = one("SELECT COUNT(*) AS n,COALESCE(SUM(amount),0) AS amt FROM Refunds WHERE status='SUCCESS' AND refunded_at>=? AND refunded_at<?", [$s, $e]);
@@ -462,6 +463,7 @@ function csv_date_range(): array {
 }
 
 function a_export(array $admin): void {
+    require_admin_actor($admin);
     $type = get_enum('type', ['orders', 'payments', 'cashflow']) ?: 'orders';
     [$from, $to, $s, $e] = csv_date_range();
     $vn = fn($c, $seconds = '') => "DATE_FORMAT(DATE_ADD($c,INTERVAL " . VN_HOURS . " HOUR),'%d/%m/%Y %H:%i$seconds')";
@@ -522,7 +524,8 @@ function a_export(array $admin): void {
 }
 
 // ── Danh sách yêu cầu hoàn hàng đang chờ duyệt ────────────────────────────
-function a_returns(): array {
+function a_returns(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     $rows = query("SELECT r.return_id,r.reason,r.status,r.created_at,o.order_id,o.order_code,o.final_amount,o.recipient_name,o.recipient_phone,u.full_name AS user_name,u.email,p.payment_method,p.payment_status," . COD_COLLECTION_STATUS_SQL . "
         FROM Returns r
         JOIN Orders o ON o.order_id=r.order_id

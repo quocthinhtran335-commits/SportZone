@@ -6,7 +6,8 @@ require_once __DIR__ . '/../core/realtime.php';
 const PRODUCT_STATUS = ['ACTIVE', 'HIDDEN', 'DISCONTINUED'];
 const TARGET_GROUPS = ['MEN', 'WOMEN', 'UNISEX', 'KIDS'];
 
-function a_meta(): array {
+function a_meta(?array $actor = null): array {
+    if ($actor !== null) require_staff_or_admin_actor($actor);
     $cats = query('SELECT category_id AS id,name,slug,parent_id AS parentId,is_active AS isActive FROM Categories ORDER BY COALESCE(parent_id,category_id),(parent_id IS NOT NULL),name')->fetchAll();
     $brands = query('SELECT brand_id AS id,name,slug,is_active AS isActive FROM Brands ORDER BY name')->fetchAll();
     foreach ($cats as &$c) $c = cast($c, ['id', 'parentId'], ['isActive']);
@@ -15,7 +16,8 @@ function a_meta(): array {
 }
 
 // ── Danh mục ───────────────────────────────────────────────────────────────
-function a_categories(): array {
+function a_categories(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     $rows = query('SELECT c.category_id,c.name,c.slug,c.parent_id,c.is_active,pc.name AS parent_name,
         (SELECT COUNT(*) FROM Products p WHERE p.category_id=c.category_id) AS product_count,
         (SELECT COUNT(*) FROM Categories k WHERE k.parent_id=c.category_id) AS child_count
@@ -24,14 +26,15 @@ function a_categories(): array {
     return ['rows' => array_map(fn($r) => cast($r, ['category_id', 'parent_id', 'product_count', 'child_count'], ['is_active']), $rows)];
 }
 
-function a_category_save(array $d, array $admin = []): array {
+function a_category_save(array $d, array $admin): array {
+    require_admin_actor($admin);
     $id = num_opt($d, 'id', 1, 2147483647);
     $name = str_in($d, 'name', 100, 1, 'Tên danh mục');
     $slug = str_opt($d, 'slug', 150, 'Slug') ?: slugify($name);
     if (!valid_slug($slug)) fail('Slug chỉ gồm chữ thường không dấu, số và dấu gạch ngang (ví dụ: dung-cu-the-thao).');
     $parent = num_opt($d, 'parentId', 1, 2147483647);
     $active = bool_in($d, 'isActive', true);
-    $actor = $admin ?: ['user_id' => null, 'role' => 'ADMIN'];
+    $actor = $admin;
     $newId = tx(function () use ($id, $name, $slug, $parent, $active, $actor) {
         // Khóa cây danh mục theo thứ tự khóa chính trước khi kiểm tra cấu trúc.
         // Hai lần đổi cha đồng thời không được cùng kiểm tra trên trạng thái cũ.
@@ -69,9 +72,10 @@ function a_category_save(array $d, array $admin = []): array {
     return ['id' => $newId];
 }
 
-function a_category_delete(array $d, array $admin = []): array {
+function a_category_delete(array $d, array $admin): array {
+    require_admin_actor($admin);
     $id = num_in($d, 'id', 1, 2147483647, 'Danh mục');
-    $actor = $admin ?: ['user_id' => null, 'role' => 'ADMIN'];
+    $actor = $admin;
     tx(function () use ($id, $actor) {
         $cat = one('SELECT category_id,name,slug FROM Categories WHERE category_id=? FOR UPDATE', [$id]);
         if (!$cat) fail('Không tìm thấy danh mục.', 404);
@@ -88,12 +92,14 @@ function a_category_delete(array $d, array $admin = []): array {
 }
 
 // ── Thương hiệu ────────────────────────────────────────────────────────────
-function a_brands(): array {
+function a_brands(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     $rows = query('SELECT b.brand_id,b.name,b.slug,b.logo_url,b.is_active,(SELECT COUNT(*) FROM Products p WHERE p.brand_id=b.brand_id) AS product_count FROM Brands b ORDER BY b.name')->fetchAll();
     return ['rows' => array_map(fn($r) => cast($r, ['brand_id', 'product_count'], ['is_active']), $rows)];
 }
 
-function a_brand_save(array $d, array $admin = []): array {
+function a_brand_save(array $d, array $admin): array {
+    require_admin_actor($admin);
     $id = num_opt($d, 'id', 1, 2147483647);
     $name = str_in($d, 'name', 100, 1, 'Tên thương hiệu');
     $slug = str_opt($d, 'slug', 150, 'Slug') ?: slugify($name);
@@ -101,7 +107,7 @@ function a_brand_save(array $d, array $admin = []): array {
     $logo = str_opt($d, 'logoUrl', 1000, 'Logo');
     if ($logo !== null && !valid_image_url($logo)) fail('Đường dẫn logo không hợp lệ.');
     $active = bool_in($d, 'isActive', true);
-    $actor = $admin ?: ['user_id' => null, 'role' => 'ADMIN'];
+    $actor = $admin;
     $newId = tx(function () use ($id, $name, $slug, $logo, $active, $actor) {
         if ($id && !one('SELECT brand_id FROM Brands WHERE brand_id=? FOR UPDATE', [$id])) fail('Không tìm thấy thương hiệu.', 404);
         if (one('SELECT brand_id FROM Brands WHERE name=? AND brand_id<>?', [$name, $id ?? 0])) fail('Tên thương hiệu đã tồn tại.', 409);
@@ -125,9 +131,10 @@ function a_brand_save(array $d, array $admin = []): array {
     return ['id' => $newId];
 }
 
-function a_brand_delete(array $d, array $admin = []): array {
+function a_brand_delete(array $d, array $admin): array {
+    require_admin_actor($admin);
     $id = num_in($d, 'id', 1, 2147483647, 'Thương hiệu');
-    $actor = $admin ?: ['user_id' => null, 'role' => 'ADMIN'];
+    $actor = $admin;
     tx(function () use ($id, $actor) {
         $brand = one('SELECT brand_id,name,slug FROM Brands WHERE brand_id=? FOR UPDATE', [$id]);
         if (!$brand) fail('Không tìm thấy thương hiệu.', 404);
@@ -143,7 +150,8 @@ function a_brand_delete(array $d, array $admin = []): array {
 }
 
 // ── Sản phẩm ───────────────────────────────────────────────────────────────
-function a_products(): array {
+function a_products(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     [$page, $size, $offset] = page_args(20);
     $where = ['1=1']; $args = [];
     if (($q = get_str('q')) !== '') {
@@ -167,7 +175,8 @@ function a_products(): array {
     return paged($rows, $total, $page, $size);
 }
 
-function a_product(): array {
+function a_product(?array $admin = null): array {
+    if ($admin !== null) require_admin_actor($admin);
     return product_detail(get_int('id', 0, 0, 2147483647));
 }
 
@@ -183,13 +192,14 @@ function product_detail(int $id): array {
     ];
 }
 
-function a_product_status(array $d, array $admin = []): array {
+function a_product_status(array $d, array $admin): array {
+    require_admin_actor($admin);
     $id = num_in($d, 'id', 1, 2147483647, 'Sản phẩm');
     $status = enum_in($d, 'status', PRODUCT_STATUS, 'Trạng thái');
     return tx(function () use ($id, $status, $admin) {
         if (!one('SELECT product_id FROM Products WHERE product_id=? FOR UPDATE', [$id])) fail('Không tìm thấy sản phẩm.', 404);
         query('UPDATE Products SET status=? WHERE product_id=?', [$status, $id]);
-        audit_log($admin ?: ['user_id' => null, 'role' => 'ADMIN'], 'product_status', 'product', (string)$id, 'Đổi trạng thái sản phẩm #' . $id . ' -> ' . $status, [
+        audit_log($admin, 'product_status', 'product', (string)$id, 'Đổi trạng thái sản phẩm #' . $id . ' -> ' . $status, [
             'product_id' => $id,
             'status' => $status,
         ]);
@@ -197,7 +207,8 @@ function a_product_status(array $d, array $admin = []): array {
     });
 }
 
-function a_product_save(array $d, array $admin = []): array {
+function a_product_save(array $d, array $admin): array {
+    require_admin_actor($admin);
     $id = num_opt($d, 'id', 1, 2147483647);
     $name = str_in($d, 'name', 255, 2, 'Tên sản phẩm');
     $slug = str_opt($d, 'slug', 150, 'Slug') ?: slugify($name);
@@ -325,7 +336,7 @@ function a_product_save(array $d, array $admin = []): array {
             }
         }
         foreach (array_diff($have, $keep) as $gone) query('DELETE FROM Product_Images WHERE image_id=? AND product_id=?', [$gone, $pid]);
-        audit_log($admin ?: ['user_id' => null, 'role' => 'ADMIN'], 'product_save', 'product', (string)$pid, ($id ? 'Cập nhật' : 'Tạo') . ' sản phẩm: ' . $name, [
+        audit_log($admin, 'product_save', 'product', (string)$pid, ($id ? 'Cập nhật' : 'Tạo') . ' sản phẩm: ' . $name, [
             'product_id' => $pid,
             'is_new' => !$id,
             'name' => $name,
@@ -343,6 +354,7 @@ function a_product_save(array $d, array $admin = []): array {
 
 // ── Tải ảnh lên thư mục images/ ───────────────────────────────────────────
 function a_image_upload(array $d = [], array $admin = []): array {
+    require_admin_actor($admin);
     $f = $_FILES['file'] ?? null;
     if (!is_array($f) || !isset($f['error'])) fail('Không nhận được tệp ảnh. Ảnh tối đa 5 MB (kiểm tra post_max_size/upload_max_filesize trong php.ini).');
     if ($f['error'] === UPLOAD_ERR_INI_SIZE || $f['error'] === UPLOAD_ERR_FORM_SIZE) fail('Ảnh vượt giới hạn dung lượng của máy chủ.', 413);
@@ -357,7 +369,7 @@ function a_image_upload(array $d = [], array $admin = []): array {
     if (!is_writable($dir)) fail('Thư mục images không có quyền ghi.', 500);
     $name = 'admin-' . gmdate('ymd') . '-' . bin2hex(random_bytes(6)) . '.' . $types[$info[2]];
     if (!move_uploaded_file($f['tmp_name'], $dir . '/' . $name)) fail('Không lưu được ảnh vào thư mục images.', 500);
-    audit_log($admin ?: ['user_id' => null, 'role' => 'ADMIN'], 'image_upload', 'image', 'images/' . $name, 'Tải ảnh lên: images/' . $name, [
+    audit_log($admin, 'image_upload', 'image', 'images/' . $name, 'Tải ảnh lên: images/' . $name, [
         'url' => 'images/' . $name,
         'width' => (int)$info[0],
         'height' => (int)$info[1],
